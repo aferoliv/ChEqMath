@@ -16,8 +16,9 @@ Convenções
       (adição de base) e, no modo de pH fixo, é calculado a partir da solução.
 
 Atividade (opcional, ver ActivityModel)
-    a_i = γ_i · c_i, com γ_i pela equação de Debye–Hückel estendida:
-        log10 γ_i = −A · z_i² · √I / (1 + B · å_i · √I)
+    a_i = γ_i · c_i, com γ_i por um dos modelos:
+      Debye–Hückel estendida:  log10 γ_i = −A · z_i² · √I / (1 + B · å_i · √I)
+      Davies (1938, 1962):     log10 γ_i = −A · z_i² · [√I / (1 + √I) − b · I],  b = 0,3
         I = ½ Σ c_k z_k²  (componentes livres + espécies aquosas; sólidos e água excluídos)
     As constantes β são termodinâmicas (I = 0). Com γ fixo, a lei de ação das massas em
     concentração fica
@@ -45,6 +46,10 @@ DH_A = 0.5091      # kg^½ mol^-½  (≈ L^½ mol^-½ em solução diluída)
 DH_B = 0.3283      # kg^½ mol^-½ Å⁻¹
 DH_ION_SIZE = 4.5  # Å, å padrão quando não há valor específico
 DH_I_LIMIT = 0.1   # mol L⁻¹, limite usual de validade da DH estendida
+DAVIES_B = 0.3     # termo linear de Davies (1962); 0,2 na versão original (1938)
+DAVIES_I_LIMIT = 0.5  # mol L⁻¹, limite usual de validade de Davies
+I_LIMITS = {"dh_ext": DH_I_LIMIT, "davies": DAVIES_I_LIMIT}
+MODEL_NAMES = {"ideal": "ideal", "dh_ext": "Debye-Huckel Extendida", "davies": "Davies"}
 WATER_CONC = 55.6  # mol L⁻¹, concentração molar da água usada nas constantes da planilha
 
 
@@ -93,9 +98,9 @@ class Species:
 class ActivityModel:
     """Modelo de coeficientes de atividade.
 
-    model         : 'ideal' (γ = 1) ou 'dh_ext' (Debye–Hückel estendida).
+    model         : 'ideal' (γ = 1), 'dh_ext' (Debye–Hückel estendida) ou 'davies'.
     charges       : {código do componente: z}. A carga de cada espécie é Σ ν_ij z_j.
-    ion_size      : å padrão (Å).
+    ion_size      : å padrão (Å) — só Debye–Hückel estendida.
     ion_sizes     : {código de componente ou espécie: å (Å)}, sobrepõe o padrão.
     ionic_strength: I fixa (mol L⁻¹, meio iônico). None = calculada da solução.
     """
@@ -106,15 +111,22 @@ class ActivityModel:
     ionic_strength: Optional[float] = None
     A: float = DH_A
     B: float = DH_B
+    davies_b: float = DAVIES_B
+
+    def __post_init__(self):
+        if self.model not in MODEL_NAMES:
+            raise ValueError(f"modelo de atividade desconhecido: {self.model!r}")
 
     @property
     def active(self) -> bool:
-        return self.model == "dh_ext"
+        return self.model != "ideal"
 
     def log10_gamma(self, z: np.ndarray, size: np.ndarray, I: float) -> np.ndarray:
         if not self.active or I <= 0.0:
             return np.zeros_like(z, dtype=float)
         sI = math.sqrt(I)
+        if self.model == "davies":
+            return -self.A * z * z * (sI / (1.0 + sI) - self.davies_b * I)
         return -self.A * z * z * sI / (1.0 + self.B * size * sI)
 
 
@@ -126,6 +138,12 @@ def debye_huckel_log_gamma(z: float, I: float, size: float = DH_ION_SIZE,
     """log10 γ pela Debye–Hückel estendida (função escalar, útil para conferência)."""
     sI = math.sqrt(max(I, 0.0))
     return -A * z * z * sI / (1.0 + B * size * sI)
+
+
+def davies_log_gamma(z: float, I: float, b: float = DAVIES_B, A: float = DH_A) -> float:
+    """log10 γ pela equação de Davies (função escalar, útil para conferência)."""
+    sI = math.sqrt(max(I, 0.0))
+    return -A * z * z * (sI / (1.0 + sI) - b * max(I, 0.0))
 
 
 @dataclass
@@ -228,7 +246,7 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
     if use_act:
         missing = [j for j in comps if j not in activity.charges]
         if missing:
-            raise ValueError(f"Debye–Hückel: carga desconhecida para o(s) componente(s) {missing}")
+            raise ValueError(f"{MODEL_NAMES[activity.model]}: carga desconhecida para o(s) componente(s) {missing}")
         if activity.ionic_strength is not None and activity.ionic_strength < 0:
             raise ValueError("força iônica fixa deve ser ≥ 0")
     zc = np.array([float(activity.charges.get(j, 0)) for j in comps])
@@ -392,8 +410,10 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
     log_gamma = {j: float(lnfc[cidx[j]] / LN10) for j in comps}
     log_gamma.update({s.code: float(lnfq[i] / LN10) for i, s in enumerate(aq)})
     warnings = []
-    if use_act and I > DH_I_LIMIT:
-        warnings.append(f"I = {I:.3g} mol/L > {DH_I_LIMIT} mol/L: Debye–Hückel estendida fora da faixa usual")
+    lim = I_LIMITS.get(activity.model)
+    if use_act and lim is not None and I > lim:
+        warnings.append(f"I = {I:.3g} mol/L > {lim} mol/L: {MODEL_NAMES[activity.model]} "
+                        f"fora da faixa usual de validade")
 
     # Distribuição só com espécies dissolvidas: denominador = total dissolvido de cada componente
     # (componente livre + espécies aquosas), sem o sólido precipitado.

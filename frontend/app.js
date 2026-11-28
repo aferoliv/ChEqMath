@@ -1,10 +1,10 @@
-const FRONT_VERSION = "0.3.1"; // mesma versão de APP_VERSION em backend/app/main.py
+const FRONT_VERSION = "0.4.7"; // mesma versão de APP_VERSION em backend/app/main.py
 const $ = (id) => document.getElementById(id);
 const OPENED_AS_FILE = location.protocol === "file:";
 const ALL = "__all__";
 const PROTON = "0002";
 const WATER = "0001";
-const WATER_CONC = 55.6; // mol L⁻¹, água pura (usada só para exibição)
+const WATER_CONC = 55.6; // mol/L, água pura (usada só para exibição)
 const nuOf = {}; // código da espécie → [[componente, ν], ...]
 let names = {};
 
@@ -14,11 +14,77 @@ function status(msg, isError = false) {
   el.className = isError ? "error" : "";
 }
 
+const API_DOWN = "A API não está respondendo (o container da API não subiu ou caiu). Veja o motivo com: docker compose -p especiacao logs api --tail 40";
+
+// Faixa de aviso no topo da página (erros da planilha, API fora do ar).
+function banner(level, title, lines = [], hint = "") {
+  const el = $("banner");
+  el.className = `banner ${level}`;
+  el.textContent = "";
+  const h = document.createElement("strong");
+  h.textContent = title;
+  el.append(h);
+  if (hint) {
+    const p = document.createElement("div");
+    p.textContent = `O que fazer: ${hint}`;
+    el.append(p);
+  }
+  if (lines.length) {
+    const ul = document.createElement("ul");
+    lines.slice(0, 15).forEach((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      ul.append(li);
+    });
+    if (lines.length > 15) {
+      const li = document.createElement("li");
+      li.textContent = `… e mais ${lines.length - 15}. Lista completa: docker compose -p especiacao logs api`;
+      ul.append(li);
+    }
+    el.append(ul);
+  }
+  el.hidden = false;
+}
+
+// Falha fatal da importação: faixa vermelha (a página não funciona sem o banco).
+// Erros por linha, alertas e informações: só no console do navegador (F12 → Console).
+async function checkImport() {
+  let st;
+  try { st = await api("/api/import-status"); } catch (e) { return; }
+  if (st.ok === false) {
+    banner("error", `Erro na planilha de dados (${st.xlsx}): ${st.fatal}`, st.errors || [], st.hint);
+    console.error(`[ChEqMath] importação da planilha falhou: ${st.fatal}\nO que fazer: ${st.hint}`);
+    return;
+  }
+  let items = [];
+  try { items = (await api("/api/import-log")).items; } catch (e) { return; }
+  const count = (lvl) => items.filter((x) => x.level === lvl).length;
+  const nErr = count("erro");
+  const head = `[ChEqMath] importação de ${st.xlsx} (${st.time}): ${st.n_components} componentes, ` +
+    `${st.n_species} espécies · ${nErr} erro(s), ${count("alerta")} alerta(s)`;
+  if (nErr) console.group(head); else console.groupCollapsed(head);
+  items.forEach(({ level, message }) => {
+    const line = `[${level}] ${message}`;
+    if (level === "erro") console.error(line);
+    else if (level === "alerta") console.warn(line);
+    else console.info(line);
+  });
+  console.groupEnd();
+}
+
 async function api(path, body) {
   const opts = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : {};
-  const r = await fetch(path, opts);
+  let r;
+  try {
+    r = await fetch(path, opts);
+  } catch (e) {
+    throw new Error(API_DOWN);
+  }
+  if ([502, 503, 504].includes(r.status) && r.headers.get("content-type")?.includes("text/html")) {
+    throw new Error(API_DOWN);   // resposta do nginx: a API não está de pé
+  }
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
     throw new Error(typeof e.detail === "string" ? e.detail : r.statusText);
@@ -38,9 +104,17 @@ function fmt(x) {
   return `${m.replace(".", ",")} × 10${exp}`;
 }
 
+const MODEL_LABEL = { dh_ext: "Debye-Huckel Extendida", davies: "Davies" };
+
+function activityModel() {
+  return document.querySelector("input[name=act-model]:checked").value;
+}
+
 function activityOpts() {
-  if (!$("dh-on").checked) return { activity: "ideal" };
-  const o = { activity: "dh_ext", ion_size: parseFloat($("dh-a").value) || 4.5 };
+  const model = activityModel();
+  if (model === "ideal") return { activity: "ideal" };
+  const o = { activity: model };
+  if (model === "dh_ext") o.ion_size = parseFloat($("dh-a").value) || 4.5;
   const I = $("dh-I").value;
   if (I !== "") o.ionic_strength = parseFloat(I);
   return o;
@@ -233,13 +307,13 @@ async function runCurve() {
   Plotly.newPlot("plot-ht", [{ x: data.ph, y: data.H_total, mode: "lines", name: "T_H⁺ implícito" }], {
     title: "Prótons adicionados para manter o pH (negativo = base)",
     xaxis: { title: "pH" },
-    yaxis: { title: "T_H⁺ (mol L⁻¹)" },
+    yaxis: { title: "T_H⁺ (mol/L)" },
     margin: { t: 40 },
   }, { responsive: true });
   let msg = `curva pronta: ${data.ph.length} pontos.`;
-  if (data.activity_model === "dh_ext") {
+  if (MODEL_LABEL[data.activity_model]) {
     const Is = data.ionic_strength;
-    msg += ` Debye–Hückel: I de ${fmt(Math.min(...Is))} a ${fmt(Math.max(...Is))} mol L⁻¹.`;
+    msg += ` ${MODEL_LABEL[data.activity_model]}: I de ${fmt(Math.min(...Is))} a ${fmt(Math.max(...Is))} mol/L.`;
   }
   status(msg);
 }
@@ -281,7 +355,7 @@ function plotBars() {
   const log = $("bar-log").checked;
   const lo = parseFloat($("bar-min").value);
   const hi = parseFloat($("bar-max").value);
-  const yaxis = { title: "concentração (mol L⁻¹)", type: log ? "log" : "linear", exponentformat: "e" };
+  const yaxis = { title: "concentração (mol/L)", type: log ? "log" : "linear", exponentformat: "e" };
   if (Number.isFinite(lo) && Number.isFinite(hi)) {
     if (hi <= lo || (log && lo <= 0)) {
       status("Intervalo inválido: y máx deve ser maior que y mín (e y mín > 0 no eixo log).", true);
@@ -306,9 +380,9 @@ async function runPoint() {
   const out = $("point-result");
   out.textContent = "";
   const h = document.createElement("p");
-  const dh = r.activity_model === "dh_ext";
-  h.textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol L⁻¹` +
-    (dh ? ` (Debye–Hückel, ${r.I_iterations} it. em I)` : " (γ = 1)") +
+  const lbl = MODEL_LABEL[r.activity_model];
+  h.textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L` +
+    (lbl ? ` (${lbl}, ${r.I_iterations} it. em I)` : " (γ = 1)") +
     `   ·   resíduo máx. = ${fmt(r.residual)}   ·   iterações = ${r.iterations}`;
   out.append(h);
   (r.warnings || []).forEach((w) => {
@@ -336,7 +410,7 @@ async function runPoint() {
   // concentrações analíticas (totais informados), logo acima da água
   Object.entries(body.totals).forEach(([code, v]) => rows.push([`${names[code] || code} (analítica)`, fmt(v), "—", "—"]));
   rows.push(["Água", fmt(WATER_CONC), "—", "1 (convenção)"]);
-  const tbl = table(["espécie", "concentração (mol L⁻¹)", "log γ", "atividade / (mol L⁻¹)"], rows);
+  const tbl = table(["espécie", "concentração (mol/L)", "log γ", "atividade / (mol/L)"], rows);
   if (!r.converged) {
     // aviso no início da tabela; os valores do último iterado continuam exibidos
     const tr = tbl.tBodies[0].insertRow(0);
@@ -374,20 +448,39 @@ async function runMC() {
   const rows = Object.entries(r.species)
     .sort((a, b) => b[1].mean - a[1].mean)
     .map(([code, s]) => [names[code] || code, fmt(s.mean), fmt(s.std)]);
-  out.append(table(["espécie", "média (mol L⁻¹)", "σ (mol L⁻¹)"], rows));
+  out.append(table(["espécie", "média (mol/L)", "σ (mol/L)"], rows));
   status("Monte Carlo pronto.");
 }
 
 async function showVersion() {
   let back = "?";
-  try { back = (await api("/api/version")).version; } catch (e) { back = "indisponível"; }
+  try {
+    back = (await api("/api/version")).version;
+  } catch (e) {
+    back = "indisponível";
+    banner("error", "API fora do ar: os cálculos não funcionarão.", [],
+      "rode 'docker compose -p especiacao logs api --tail 40' para ver o motivo; " +
+      "se for erro na planilha, corrija-a e reconstrua a imagem (atualizar_docker.bat, opção [1])");
+  }
   const tag = $("version");
   tag.textContent = back === FRONT_VERSION ? `v${FRONT_VERSION}` : `frontend v${FRONT_VERSION} ≠ backend v${back}`;
   if (back !== FRONT_VERSION) tag.style.color = "#fca5a5";
 }
 
+function setupHelp() {
+  const dlg = $("act-help");
+  $("act-help-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    dlg.showModal();
+  });
+  // clique fora da caixa fecha o pop-up
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+}
+
 async function init() {
-  showVersion();
+  setupHelp();
+  await showVersion();
+  checkImport();
   if (OPENED_AS_FILE) {
     status("Esta pagina precisa ser aberta pelo Docker: http://localhost:8090 (nao pelo arquivo index.html).", true);
     return;
@@ -402,9 +495,9 @@ async function init() {
     $("btn-add").addEventListener("click", addSelected);
     document.querySelectorAll("input[name=act-model]").forEach((el) =>
       el.addEventListener("change", () => {
-        const on = $("dh-on").checked;
-        $("dh-a").disabled = !on;
-        $("dh-I").disabled = !on;
+        const m = activityModel();
+        $("dh-a").disabled = m !== "dh_ext";
+        $("dh-I").disabled = m === "ideal";
       }));
     ["bar-log", "bar-min", "bar-max"].forEach((id) => $(id).addEventListener("change", plotBars));
     ["curve-log", "curve-xmin", "curve-xmax", "curve-ymin", "curve-ymax"].forEach((id) =>

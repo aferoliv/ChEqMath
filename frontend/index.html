@@ -13,6 +13,15 @@
     <span class="sub">Chemical Equilibria Mathematics · especiação em solução aquosa · modelo componentes–espécies · 25 °C</span>
     <span class="sub" id="version"></span>
   </header>
+  <div id="banner" hidden></div>
+  <dialog id="act-help" aria-labelledby="act-help-title">
+    <h2 id="act-help-title">Coeficientes de atividade</h2>
+    <p><strong>Debye-Huckel Extendida:</strong> log γ = −A z² √I / (1 + B å √I), válida para I ≲ 0,1 mol/L.</p>
+    <p><strong>Davies:</strong> log γ = −A z² [√I / (1 + √I) − 0,3 I], válida para I ≲ 0,5 mol/L.</p>
+    <p>A = 0,5091; B = 0,3283 Å⁻¹ (25 °C).</p>
+    <p>I fixa em branco: a força iônica é calculada da solução, I = ½ Σ c<sub>i</sub> z<sub>i</sub>².</p>
+    <form method="dialog"><button type="submit">Fechar</button></form>
+  </dialog>
   <main class="layout">
     <aside class="panel col-left">
       <button id="btn-point" class="big-btn" type="button">Calcular nessa Condição</button>
@@ -25,7 +34,7 @@
         <p class="hint">Marque uma ou mais. Um componente com várias categorias aparece uma vez.</p>
       </section>
       <section>
-        <h2>Componentes e totais (mol L⁻¹)</h2>
+        <h2>Componentes e totais (mol/L)</h2>
         <div class="add-row">
           <select id="comp"></select>
           <button id="btn-add" type="button">Adicionar</button>
@@ -57,11 +66,11 @@
       <section>
         <h2>Coeficientes de atividade</h2>
         <label><input type="radio" name="act-model" value="ideal" checked> γ = 1 (ideal, sem correção)</label>
-        <label><input type="radio" name="act-model" value="dh_ext" id="dh-on"> Debye–Hückel estendida</label>
+        <label><input type="radio" name="act-model" value="dh_ext"> Debye-Huckel Extendida</label>
+        <label><input type="radio" name="act-model" value="davies"> Davies</label>
         <label>å padrão (Å) <input id="dh-a" type="number" value="4.5" step="0.1" min="0.1" disabled></label>
-        <label>I fixa (mol L⁻¹) <input id="dh-I" type="number" step="any" min="0" placeholder="calculada" disabled></label>
-        <p class="hint">log γ = −A z² √I / (1 + B å √I); A = 0,5091; B = 0,3283 Å⁻¹ (25 °C).
-          I em branco: calculada da solução.</p>
+        <label>I fixa (mol/L) <input id="dh-I" type="number" step="any" min="0" placeholder="calculada" disabled></label>
+        <p class="hint"><a href="#" id="act-help-link">Equações e constantes dos modelos</a></p>
       </section>
     </aside>
 

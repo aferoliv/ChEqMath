@@ -77,13 +77,22 @@ def _sheet(wb, prefix: str):
     for ws in wb.worksheets:
         if ws.title.strip().lower().startswith(prefix):
             return ws
-    raise KeyError(f"aba '{prefix}' não encontrada na planilha")
+    raise KeyError(f"aba cujo nome começa com '{prefix}' não encontrada na planilha "
+                   f"(abas existentes: {', '.join(w.title for w in wb.worksheets)})")
 
 
 def _sign_ok(nu: dict, log_beta: float) -> bool:
+    """Verificação de sinal (só gera alerta).
+
+    - hidrólise / desprotonação com água (ν_H < 0, ν_H2O > 0): log β < 0;
+    - protonação pura HₖX (ν_H > 0, sem água): log β = Σ pKa > 0 — um valor negativo
+      transforma o ácido em ácido forte; só é correto para ácidos muito fortes (pKa < 0).
+    """
     h = nu.get(PROTON, 0)
-    if h == 0 or nu.get(SOLVENT, 0) == 0:
+    if h == 0:
         return True
+    if nu.get(SOLVENT, 0) == 0:
+        return not (h > 0 and log_beta < 0)
     return (log_beta < 0) == (h < 0)
 
 
@@ -249,6 +258,16 @@ def _expand_categories(b: "Built") -> None:
         c["categories"] = sorted(cats)
 
 
+KIND_ALIASES = {"abb": "ABB", "complex": "complex", "complexo": "complex",
+                "s0": "S0", "so": "S0", "s₀": "S0"}
+
+
+def _norm_kind(kind):
+    """Tipo da coluna B da aba Species → 'ABB' | 'complex' | 'S0' (sem distinguir maiúsculas;
+    'So' com letra O é aceito como 'S0'). Tipo desconhecido → None."""
+    return KIND_ALIASES.get(str(kind).strip().lower())
+
+
 def _read_explicit_species(ws, b: Built) -> list:
     recs = []
     for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
@@ -264,6 +283,17 @@ def _read_explicit_species(ws, b: Built) -> list:
                 b.log.append(("erro", f"Species linha {r_i}: coeficiente ausente para {comp}"))
                 ok = False
                 break
+            if int(value) == 0:
+                # ν = 0: o componente não participa da espécie (contribuição nula em Nq).
+                # Não é gravado, para não restringir a seleção da espécie a esse componente.
+                b.log.append(("info", f"Species linha {r_i} ({str(name).strip()}): componente "
+                                      f"{str(comp).strip()} com coeficiente 0, não participa da espécie"))
+                continue
+            if value != int(value):
+                b.log.append(("erro", f"Species linha {r_i} ({str(name).strip()}): coeficiente não inteiro "
+                                      f"({value}) para {str(comp).strip()}"))
+                ok = False
+                break
             nu.append((str(comp).strip(), int(value)))
         raw = _num(row[11])
         if not ok:
@@ -271,8 +301,15 @@ def _read_explicit_species(ws, b: Built) -> list:
         if raw is None:
             b.log.append(("erro", f"Species linha {r_i}: log K inválido ({row[11]!r})"))
             continue
-        str_kind = str(kind).strip()
+        str_kind = _norm_kind(kind)
         name = str(name).strip()
+        if str_kind is None:
+            b.log.append(("erro", f"Species linha {r_i} ({name}): tipo {str(kind).strip()!r} desconhecido "
+                                  f"(use ABB, complex ou S0); linha ignorada"))
+            continue
+        if str(kind).strip() != str_kind:
+            b.log.append(("alerta", f"Species linha {r_i} ({name}): tipo {str(kind).strip()!r} lido como "
+                                    f"{str_kind!r}; corrigir na planilha"))
         nu_t = tuple(nu)
         # Constantes são usadas como estão na coluna log K. Erros são corrigidos na planilha.
         if not _sign_ok(dict(nu_t), raw):
@@ -284,10 +321,13 @@ def _read_explicit_species(ws, b: Built) -> list:
 
 
 def _hydrolysis_series_alert(recs: list, b: Built) -> None:
-    """Alerta (sem alterar valores) para séries M(OH)n com n ≥ 2.
+    """Alerta (sem alterar valores) quando uma série M(OH)n parece trazer pK sucessivos
+    (stepwise) em vez de constantes cumulativas.
 
-    Os valores são usados como estão. Se forem pK sucessivos (stepwise) e não constantes
-    cumulativas, a correção deve ser feita na planilha.
+    Com constantes cumulativas, log *β_n = Σ log *K_k (k = 1..n) e cada passo é negativo
+    (*K_k < 1 na hidrólise), de modo que log β_n decresce estritamente com n. Valores que não
+    decrescem (ex.: −10,1; −10,3; −11,0 lidos como stepwise) indicam constantes por etapa.
+    Série consistente com cumulativas não gera mensagem.
     """
     groups: dict = {}
     for r in recs:
@@ -297,22 +337,58 @@ def _hydrolysis_series_alert(recs: list, b: Built) -> None:
         metals = [c for c, v in d.items() if c not in (SOLVENT, PROTON) and v > 0]
         n = -d.get(PROTON, 0)
         if len(metals) == 1 and n >= 1 and d.get(SOLVENT, 0) == n and d.get(metals[0]) == 1:
-            groups.setdefault(metals[0], []).append((n, r["name"]))
+            groups.setdefault(metals[0], []).append((n, r["name"], r["log_beta"]))
     for metal, items in groups.items():
-        if len(items) >= 2:
-            names = ", ".join(f"{nm} (n={n})" for n, nm in sorted(items))
-            b.log.append(("alerta", f"série de hidrólise {names}: confirmar se log K são cumulativos "
-                                    f"(log β_n) ou stepwise (pK sucessivos)"))
+        if len(items) < 2:
+            continue
+        items.sort()
+        steps = [(n2, lb2 - lb1) for (n1, _, lb1), (n2, _, lb2) in zip(items, items[1:]) if n2 == n1 + 1]
+        bad = [(n, d) for n, d in steps if d >= 0]
+        if bad:
+            names = ", ".join(f"{nm} (n={n}, log K = {lb:+.2f})" for n, nm, lb in items)
+            b.log.append(("alerta", f"série de hidrólise {names}: log K não decresce com n "
+                                    f"(passo n={bad[0][0]}: {bad[0][1]:+.2f}); se forem constantes "
+                                    f"por etapa, converta para cumulativas (log β_n = Σ log K_k)"))
 
+
+def _dedupe_components(b: "Built") -> None:
+    """Código de componente repetido: mantém a 1ª ocorrência e registra erro."""
+    seen, out = {}, []
+    for c in b.components:
+        if c["code"] in seen:
+            b.log.append(("erro", f"components: código {c['code']} repetido ('{seen[c['code']]}' e "
+                                  f"'{c['name']}'); mantida a 1ª ocorrência"))
+            continue
+        seen[c["code"]] = c["name"]
+        out.append(c)
+    b.components = out
+
+
+def _check_species_components(explicit: list, b: "Built") -> list:
+    """Remove espécies que citam componente inexistente na aba components."""
+    known = {c["code"] for c in b.components}
+    out = []
+    for r in explicit:
+        missing = [j for j, _ in r["nu"] if j not in known]
+        if missing:
+            b.log.append(("erro", f"Species linha {r['row']} ({r['name']}): componente(s) {missing} "
+                                  f"não existe(m) na aba components; linha ignorada"))
+            continue
+        if not r["nu"]:
+            b.log.append(("erro", f"Species linha {r['row']} ({r['name']}): sem componentes; linha ignorada"))
+            continue
+        out.append(r)
+    return out
 
 
 def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
     b = Built()
     wb = openpyxl.load_workbook(xlsx_path, data_only=True)
     b.components = _read_components(_sheet(wb, "components"), b)
+    _dedupe_components(b)
     _expand_categories(b)
 
-    explicit = _read_explicit_species(_sheet(wb, "species"), b)
+    explicit = _check_species_components(_read_explicit_species(_sheet(wb, "species"), b), b)
     _hydrolysis_series_alert(explicit, b)
     aq_recs = [r for r in explicit if r["kind"] != "S0"]
     cap_recs = [r for r in explicit if r["kind"] == "S0"]
@@ -349,9 +425,17 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
 
 
 def write_db(b: Built, db_path: Path) -> None:
+    """Grava num arquivo temporário e só então substitui o banco: se algo falhar, o banco
+    anterior (se houver) continua intacto."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
+    tmp = db_path.with_suffix(".tmp.sqlite")
+    if tmp.exists():
+        tmp.unlink()
+    _write_db_file(b, tmp)
+    os.replace(tmp, db_path)
+
+
+def _write_db_file(b: Built, db_path: Path) -> None:
     conn = sqlite3.connect(db_path)
     try:
         conn.executescript(SCHEMA.read_text(encoding="utf-8"))
@@ -380,18 +464,72 @@ def write_db(b: Built, db_path: Path) -> None:
         conn.close()
 
 
-def main(argv=None) -> None:
+def friendly_error(exc: BaseException, xlsx: Path) -> tuple[str, str]:
+    """(mensagem, o que fazer) em português para falhas fatais da importação."""
+    import zipfile
+    from openpyxl.utils.exceptions import InvalidFileException
+    name = xlsx.name
+    if isinstance(exc, FileNotFoundError):
+        return (f"planilha não encontrada: {xlsx}",
+                "confira o nome do arquivo em data/ e reconstrua a imagem (atualizar_docker.bat, opção [1])")
+    if isinstance(exc, PermissionError):
+        return (f"sem permissão para ler {name}",
+                "feche a planilha no Excel e rode a importação de novo")
+    if isinstance(exc, (zipfile.BadZipFile, InvalidFileException)):
+        return (f"{name} não é um .xlsx válido ({exc})",
+                "abra e salve de novo a planilha no Excel como .xlsx; não use o arquivo temporário '~$…'")
+    if isinstance(exc, KeyError):
+        return (str(exc).strip("'\""), "confira os nomes das abas: components, Species e pKa")
+    if isinstance(exc, sqlite3.IntegrityError):
+        return (f"dado inconsistente ao gravar o banco: {exc}",
+                "veja os erros da planilha listados abaixo (códigos repetidos, tipos ou valores inválidos)")
+    return (f"{type(exc).__name__}: {exc}", "veja os erros da planilha listados abaixo")
+
+
+def import_status_path(db_path: Path) -> Path:
+    return db_path.with_name("import_status.json")
+
+
+def main(argv=None) -> int:
+    """Importa a planilha. Nunca derruba a subida da API: em caso de falha grava o motivo em
+    import_status.json (lido pela API em /api/import-status e mostrado na página)."""
+    import json
+    import time
     p = argparse.ArgumentParser(description="Importa a planilha ChEq para SQLite")
     p.add_argument("--xlsx", default=os.environ.get("XLSX_PATH", str(DEFAULT_XLSX)))
     p.add_argument("--db", default=os.environ.get("DB_PATH", str(DEFAULT_DB)))
+    p.add_argument("--strict", action="store_true", help="sai com código 1 se a importação falhar")
     args = p.parse_args(argv)
-    b = build(Path(args.xlsx))
-    write_db(b, Path(args.db))
-    n_alert = sum(1 for lvl, _ in b.log if lvl in ("alerta", "erro"))
-    print(f"componentes: {len(b.components)} | espécies: {len(b.species)} | alertas/erros: {n_alert}")
-    for level, msg in b.log:
+    xlsx, db = Path(args.xlsx), Path(args.db)
+    status = {"ok": True, "fatal": None, "hint": None, "xlsx": xlsx.name,
+              "time": time.strftime("%Y-%m-%d %H:%M:%S"), "errors": [], "n_alerts": 0,
+              "n_components": 0, "n_species": 0}
+    b = None
+    try:
+        b = build(xlsx)
+        write_db(b, db)
+    except Exception as exc:  # noqa: BLE001 — qualquer falha vira mensagem para o usuário
+        msg, hint = friendly_error(exc, xlsx)
+        status.update(ok=False, fatal=msg, hint=hint)
+    if b is not None:
+        status["errors"] = [m for lvl, m in b.log if lvl == "erro"]
+        status["n_alerts"] = sum(1 for lvl, _ in b.log if lvl == "alerta")
+        status["n_components"], status["n_species"] = len(b.components), len(b.species)
+    try:
+        db.parent.mkdir(parents=True, exist_ok=True)
+        import_status_path(db).write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    if not status["ok"]:
+        print(f"[ERRO FATAL] importação da planilha falhou: {status['fatal']}")
+        print(f"[o que fazer] {status['hint']}")
+    else:
+        print(f"componentes: {status['n_components']} | espécies: {status['n_species']} | "
+              f"erros: {len(status['errors'])} | alertas: {status['n_alerts']}")
+    for level, msg in (b.log if b else []):
         print(f"[{level}] {msg}")
+    return 1 if (args.strict and not status["ok"]) else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

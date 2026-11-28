@@ -53,3 +53,14 @@ main.layout { grid-template-columns: 320px 230px minmax(0, 1fr); align-items: st
   .col-left, .col-mid, .results { grid-column: 1; grid-row: auto; }
 }
 .warn-msg { color: #b91c1c; font-weight: 600; }
+
+.banner { margin: 8px 16px 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+.banner ul { margin: 6px 0 0 18px; padding: 0; }
+.banner.error { background: #fdecec; border: 1px solid #e3a5a5; color: #7f1d1d; }
+.banner.warn { background: #fff6e0; border: 1px solid #e8c77a; color: #6b4a06; }
+
+#act-help { max-width: 520px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px 22px; font-size: 14px; line-height: 1.55; }
+#act-help::backdrop { background: rgba(15, 23, 42, 0.35); }
+#act-help h2 { margin-top: 0; font-size: 16px; }
+#act-help form { text-align: right; margin: 8px 0 0; }
+#act-help button { padding: 6px 16px; border-radius: 6px; border: 1px solid #94a3b8; background: #f1f5f9; cursor: pointer; }

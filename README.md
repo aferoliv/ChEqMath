@@ -41,7 +41,9 @@ uvicorn app.main:app --reload --port 8000
 ## Convenções
 
 - `a_i = 10^log_β · Π a_j^ν_ij`, com constantes termodinâmicas (I = 0) a 25 °C.
-- Atividade: `a_i = γ_i c_i`. Padrão `ideal` (γ = 1). Opção `dh_ext` (Debye–Hückel estendida):
+- Atividade: `a_i = γ_i c_i`. Padrão `ideal` (γ = 1). Opção `davies`:
+  `log γ_i = −A z_i² [√I/(1+√I) − 0,3 I]` (Davies, 1962; sem å; aviso se I > 0,5 mol L⁻¹).
+  Opção `dh_ext` (Debye–Hückel estendida):
   `log γ_i = −A z_i² √I / (1 + B å_i √I)`, A = 0,5091 e B = 0,3283 Å⁻¹ (25 °C), å padrão 4,5 Å
   (ajustável; `ion_sizes` por código). `I = ½ Σ c_k z_k²` é resolvida por ponto fixo externo ao
   Newton, ou fixada pelo usuário (`ionic_strength`, meio iônico). Aviso quando I > 0,1 mol L⁻¹.

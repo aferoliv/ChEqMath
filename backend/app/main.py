@@ -3,14 +3,19 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
+import json
+import sqlite3
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import engine
-from .db import all_species, component_charges, connect, list_categories, list_components
-from .engine import DH_ION_SIZE, PROTON, SOLVENT, ActivityModel
+from .db import all_species, component_charges, connect, db_path, list_categories, list_components
+from .importer import import_status_path
+from .engine import DAVIES_B, DH_ION_SIZE, PROTON, SOLVENT, ActivityModel
 
-APP_VERSION = "0.3.1"   # mesma versão do pacote zip e de FRONT_VERSION em frontend/app.js
+APP_VERSION = "0.4.7"   # mesma versão do pacote zip e de FRONT_VERSION em frontend/app.js
 app = FastAPI(title="Especiação API", version=APP_VERSION)
 
 VALID_KINDS = {"ABB", "complex", "S0"}
@@ -19,10 +24,11 @@ DEFAULT_KINDS = ["ABB", "complex", "S0"]
 
 class ActivityOptions(BaseModel):
     """Opções de atividade, comuns a todos os cálculos."""
-    activity: Literal["ideal", "dh_ext"] = "ideal"   # dh_ext = Debye–Hückel estendida
+    activity: Literal["ideal", "dh_ext", "davies"] = "ideal"  # dh_ext = Debye–Hückel estendida
     ion_size: float = Field(DH_ION_SIZE, gt=0, le=20)  # å padrão (Å)
     ion_sizes: dict[str, float] | None = None          # å por código de componente/espécie
     ionic_strength: float | None = Field(None, ge=0)   # I fixa (meio iônico); None = calculada
+    davies_b: float = Field(DAVIES_B, ge=0, le=1)      # termo linear de Davies (0,3; 0,2 em 1938)
 
 
 class SpeciateRequest(ActivityOptions):
@@ -71,8 +77,9 @@ def _activity(req: ActivityOptions) -> ActivityModel:
     if req.activity == "ideal":
         return ActivityModel()
     return ActivityModel(
-        model="dh_ext",
+        model=req.activity,
         charges=component_charges(),
+        davies_b=req.davies_b,
         ion_size=req.ion_size,
         ion_sizes=dict(req.ion_sizes or {}),
         ionic_strength=req.ionic_strength,
@@ -88,6 +95,48 @@ def _run(fn):
         return fn()
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(422, str(exc))
+
+
+def _import_status() -> dict:
+    p = import_status_path(db_path())
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ok": None, "fatal": None, "errors": [], "n_alerts": 0}
+
+
+@app.exception_handler(FileNotFoundError)
+@app.exception_handler(sqlite3.Error)
+async def _db_unavailable(request: Request, exc: Exception):
+    """Banco ausente ou ilegível: devolve o motivo da importação, em vez de erro 500."""
+    st = _import_status()
+    if st.get("fatal"):
+        msg = (f"a planilha de dados não pôde ser importada: {st['fatal']}. "
+               f"O que fazer: {st.get('hint')}.")
+    else:
+        msg = f"banco de dados indisponível ({exc}). Reconstrua a imagem (atualizar_docker.bat, opção [1])."
+    return JSONResponse(status_code=503, content={"detail": msg})
+
+
+@app.get("/api/import-status")
+def api_import_status():
+    """Resultado da última importação da planilha (erros fatais, erros por linha, nº de alertas)."""
+    return _import_status()
+
+
+@app.get("/api/import-log")
+def api_import_log(level: str | None = None):
+    """Log completo da importação (tabela import_log), para o console do navegador.
+    level: filtra por nível (erro, alerta, info)."""
+    conn = connect()
+    try:
+        sql, args = "SELECT level, message FROM import_log", ()
+        if level:
+            sql, args = sql + " WHERE level = ?", (level,)
+        rows = conn.execute(sql + " ORDER BY id", args).fetchall()
+    finally:
+        conn.close()
+    return {"items": [{"level": r["level"], "message": r["message"]} for r in rows]}
 
 
 @app.get("/api/health")

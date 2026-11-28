@@ -12,3 +12,9 @@ desktop.ini
 cheqmath.zip
 # página de exercícios avulsa, fora do app
 data/index.html
+# pacotes de versão (v0.4.x_cheqmath.zip) e cópias de containers
+v*_cheqmath.zip
+backup_*/
+# gerados pelo importer
+data/import_status.json
+*.tmp.sqlite

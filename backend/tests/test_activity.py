@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app import engine
-from app.engine import PROTON, SOLVENT, ActivityModel, Species, debye_huckel_log_gamma
+from app.engine import PROTON, SOLVENT, ActivityModel, Species, davies_log_gamma, debye_huckel_log_gamma
 from app.importer import build
 
 XLSX = Path(__file__).resolve().parents[2] / "data" / "componentes_e_especies_ChEq_Math.xlsx"
@@ -83,7 +83,7 @@ def test_missing_charge_raises(species):
                      activity=ActivityModel(model="dh_ext", charges={PROTON: 1}))
 
 
-def exact_acetic_dh(C, pKa, pKw, a=4.5):
+def exact_acetic_dh(C, pKa, pKw, a=4.5, logg=None):
     """HAc C mol/L com T_H+ = C, γ por DH estendida; solução independente por bissecção + ponto fixo.
 
     Concentrações: h + [HAc] − [OH⁻] = C;  [HAc] = C h γ² / (Ka + h γ²);  [OH⁻] = Kw / (h γ²).
@@ -92,7 +92,7 @@ def exact_acetic_dh(C, pKa, pKw, a=4.5):
     Ka, Kw = 10.0 ** -pKa, 10.0 ** -pKw
     I = 0.0
     for _ in range(200):
-        g = 10.0 ** debye_huckel_log_gamma(1, I, a)
+        g = 10.0 ** (logg(1, I) if logg else debye_huckel_log_gamma(1, I, a))
         g2 = g * g
 
         def f(h):
@@ -166,3 +166,50 @@ def test_warning_above_validity_limit(species, charges):
     act = ActivityModel(model="dh_ext", charges=charges, ionic_strength=0.5)
     r = engine.solve(sp, {ACETATE: 1e-3}, fixed={PROTON: 1e-5}, activity=act)
     assert r.warnings
+
+
+# --- Davies -----------------------------------------------------------------------
+
+def test_davies_function_values():
+    I = 0.1
+    sI = math.sqrt(I)
+    expected = -A * (sI / (1 + sI) - 0.3 * I)
+    assert davies_log_gamma(1, I) == pytest.approx(expected, rel=1e-12)
+    assert davies_log_gamma(2, I) == pytest.approx(4 * expected, rel=1e-12)
+    assert davies_log_gamma(0, I) == 0.0
+    # valor de referência: z = 1, I = 0,1 mol/L → log γ ≈ −0,1066 (γ ≈ 0,782)
+    assert davies_log_gamma(1, 0.1) == pytest.approx(-0.1066, abs=5e-4)
+    # termo linear (b = 0,3) faz γ passar por mínimo e voltar a crescer em I alto
+    assert davies_log_gamma(1, 2.0) > davies_log_gamma(1, 0.5)
+
+
+def test_unknown_model_rejected():
+    with pytest.raises(ValueError, match="desconhecido"):
+        ActivityModel(model="pitzer")
+
+
+def test_acetic_acid_davies_matches_independent(species, charges):
+    sp = _acetic(species)
+    pKa = _pk(sp, {ACETATE: 1, PROTON: 1})
+    pKw = -_pk(sp, {SOLVENT: 1, PROTON: -1})
+    ph_exp, I_exp = exact_acetic_dh(0.1, pKa, pKw, logg=lambda z, I: davies_log_gamma(z, I))
+    r = engine.solve(sp, {PROTON: 0.1, ACETATE: 0.1},
+                     activity=ActivityModel(model="davies", charges=charges))
+    assert r.activity_model == "davies"
+    assert r.ionic_strength == pytest.approx(I_exp, rel=1e-8)
+    assert r.ph == pytest.approx(ph_exp, abs=1e-8)
+
+
+def test_davies_fixed_ionic_strength(species, charges):
+    sp = _acetic(species)
+    hac = next(s for s in sp if s.nu_map() == {ACETATE: 1, PROTON: 1})
+    pKa = _pk(sp, {ACETATE: 1, PROTON: 1})
+    I = 0.3
+    act = ActivityModel(model="davies", charges=charges, ionic_strength=I)
+    g_ac = 10.0 ** davies_log_gamma(-1, I)
+    r = engine.solve(sp, {ACETATE: 1e-3}, fixed={PROTON: 1e-4}, activity=act)
+    assert r.free[ACETATE] / r.species[hac.code] == pytest.approx(10.0 ** -pKa / (1e-4 * g_ac), rel=1e-9)
+    assert not r.warnings                       # 0,3 < 0,5 mol/L
+    r2 = engine.solve(sp, {ACETATE: 1e-3}, fixed={PROTON: 1e-4},
+                      activity=ActivityModel(model="davies", charges=charges, ionic_strength=0.8))
+    assert r2.warnings and "Davies" in r2.warnings[0]
