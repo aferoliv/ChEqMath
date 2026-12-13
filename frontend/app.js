@@ -1,4 +1,4 @@
-const FRONT_VERSION = "0.8.2"; // mesma versão de APP_VERSION em backend/app/main.py
+const FRONT_VERSION = "1.0.0"; // mesma versão de APP_VERSION em backend/app/main.py
 const $ = (id) => document.getElementById(id);
 const OPENED_AS_FILE = location.protocol === "file:";
 const ALL = "__all__";
