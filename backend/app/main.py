@@ -16,7 +16,7 @@ from .db import all_species, component_charges, connect, db_path, list_categorie
 from .importer import import_status_path
 from .engine import DAVIES_B, DH_ION_SIZE, PROTON, SOLVENT, ActivityModel
 
-APP_VERSION = "1.0.0"   # mesma versão do pacote zip e de FRONT_VERSION em frontend/app.js
+APP_VERSION = "2.0.0-dev"   # mesma versão do pacote zip e de FRONT_VERSION em frontend/app.js
 app = FastAPI(title="Especiação API", version=APP_VERSION)
 
 VALID_KINDS = {"ABB", "complex", "S0"}

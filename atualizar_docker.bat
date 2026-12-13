@@ -13,7 +13,7 @@ if errorlevel 1 (
 :menu
 cls
 echo ===============================================
-echo   Especiacao - Atualizacao Docker e Pagina
+echo   ChEqMath v2 - Atualizacao Docker e Pagina
 echo ===============================================
 echo [1] Atualizar tudo (frontend + backend, sem cache)
 echo [2] Atualizar so frontend
@@ -89,7 +89,7 @@ docker compose logs -f api
 goto done
 
 :open
-start "" http://localhost:8090
+start "" http://localhost:8091
 goto menu
 
 :fail

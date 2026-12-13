@@ -25,7 +25,7 @@ frontend/                 HTML/JS + Plotly; nginx faz proxy de /api/
 
 ```bash
 docker compose up --build
-# abra http://localhost:8090
+# abra http://localhost:8091
 ```
 
 ## Desenvolvimento local
