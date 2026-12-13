@@ -276,24 +276,31 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
         lnx[fidx] = lnfix
         return lnx
 
+    state: dict = {}
+
     def evaluate(u, m, act):
         lnx = lnx_full(u)
         lnc = lnB + Nq @ lnx
         c = np.exp(lnc)
         x = np.exp(lnx)
         F = x[uidx] + (Nq.T @ c)[uidx] - Tu
+        # magnitude dos termos do balanço: o resíduo é relativo a ela (e a |T_j|), e não só a
+        # |T_j| — com T_H+ ≈ 0 e espécies protonadas ~10⁻² mol/L, |T_j| sozinho mal escala F_H.
+        mag = x[uidx] + (np.abs(Nq).T @ c)[uidx]
         if act:
             A = np.array(act, dtype=int)
             F = F + (Nc[A].T @ m)[uidx]
+            mag = mag + (np.abs(Nc[A]).T @ np.abs(m))[uidx]
             G = lnc[tgt[A]] - lnSo[A]
         else:
             G = np.zeros(0)
+        state["mag"] = mag
         return F, G, c, x, lnc
 
     def scaled(F, G):
         parts = []
         if F.size:
-            parts.append(F / scale)
+            parts.append(F / np.maximum(scale, state.get("mag", scale)))
         if G.size:
             parts.append(G)
         return np.concatenate(parts) if parts else np.zeros(0)

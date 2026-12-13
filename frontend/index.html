@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ChEqMath - Chemical Equilibria Mathematics</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=0.8.2">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -14,6 +14,16 @@
     <span class="sub" id="version"></span>
   </header>
   <div id="banner" hidden></div>
+  <dialog id="eq-dialog" aria-labelledby="eq-title">
+    <h2 id="eq-title">Equilíbrios considerados</h2>
+    <p class="hint">Desmarque as espécies que não devem entrar no cálculo (c<sub>i</sub> = 0). As espécies estão
+      agrupadas pelos componentes que contêm; a caixa do grupo marca ou desmarca todas.</p>
+    <div id="eq-body"></div>
+    <div class="eq-actions">
+      <button type="button" id="eq-all">Marcar todas</button>
+      <button type="button" id="eq-close">Fechar</button>
+    </div>
+  </dialog>
   <dialog id="act-help" aria-labelledby="act-help-title">
     <h2 id="act-help-title">Coeficientes de atividade</h2>
     <p><strong>Debye-Huckel Extendida:</strong> log γ = −A z² √I / (1 + B å √I), válida para I ≲ 0,1 mol/L.</p>
@@ -22,18 +32,18 @@
     <p>I fixa em branco: a força iônica é calculada da solução, I = ½ Σ c<sub>i</sub> z<sub>i</sub>².</p>
     <form method="dialog"><button type="submit">Fechar</button></form>
   </dialog>
-  <main class="layout">
-    <aside class="panel col-left">
-      <button id="btn-point" class="big-btn" type="button">Calcular nessa Condição</button>
-      <section>
+  <main class="page">
+    <!-- condições do cálculo -->
+    <section class="panel conditions">
+      <div class="cond-col">
         <h2>Categorias</h2>
         <details class="dropdown" id="cat-dd">
           <summary id="cat-summary">Todas as categorias</summary>
           <div id="cat-box" class="dd-box"></div>
         </details>
         <p class="hint">Marque uma ou mais. Um componente com várias categorias aparece uma vez.</p>
-      </section>
-      <section>
+      </div>
+      <div class="cond-col">
         <h2>Componentes e totais (mol/L)</h2>
         <div class="add-row">
           <select id="comp"></select>
@@ -41,48 +51,89 @@
         </div>
         <div id="comp-list" class="comp-list"></div>
         <p class="hint">H⁺: total de prótons, positivo para ácido e negativo para base.</p>
-      </section>
-      <section>
-        <h2>Faixa de pH</h2>
-        <label>mín <input id="ph-min" type="number" value="0" step="0.1"></label>
-        <label>máx <input id="ph-max" type="number" value="14" step="0.1"></label>
-        <label>pontos <input id="ph-points" type="number" value="281" min="2" max="2001"></label>
-        <label>referência <select id="ref"></select></label>
-      </section>
-      <section class="buttons">
-        <button id="btn-curve">Curva de distribuição vs pH</button>
-        <button id="btn-mc">Incerteza (Monte Carlo)</button>
-        <label>σ log β <input id="mc-sd" type="number" value="0.05" step="0.01" min="0"></label>
-      </section>
-    </aside>
-
-    <aside class="panel col-mid">
-      <section>
-        <h2>Tipos de equilíbrio</h2>
-        <label><input type="checkbox" name="kind" value="ABB" checked> Ácido-base (ABB)</label>
-        <label><input type="checkbox" name="kind" value="complex" checked> Complexação</label>
-        <label><input type="checkbox" name="kind" value="S0" checked> Solubilidade (S0)</label>
-      </section>
-      <section>
-        <h2>Coeficientes de atividade</h2>
-        <label><input type="radio" name="act-model" value="ideal" checked> γ = 1 (ideal, sem correção)</label>
-        <label><input type="radio" name="act-model" value="dh_ext"> Debye-Huckel Extendida</label>
-        <label><input type="radio" name="act-model" value="davies"> Davies</label>
-        <label>å padrão (Å) <input id="dh-a" type="number" value="4.5" step="0.1" min="0.1" disabled></label>
-        <label>I fixa (mol/L) <input id="dh-I" type="number" step="any" min="0" placeholder="calculada" disabled></label>
+        <div class="nav-btns">
+          <button type="button" id="eq-link" class="nav-btn">Equilíbrios considerados: todos</button>
+          <button type="button" id="mat-link" class="nav-btn">Matrizes de entrada</button>
+        </div>
+      </div>
+      <div class="cond-col">
+        <h2>Coeficiente de Atividade</h2>
+        <select id="act-model">
+          <option value="ideal" selected>nenhum (γ = 1)</option>
+          <option value="dh_ext">Debye-Huckel Extendida</option>
+          <option value="davies">Davies</option>
+        </select>
+        <div class="act-params">
+          <label>å padrão (Å) <input id="dh-a" type="number" value="4.5" step="0.1" min="0.1" disabled></label>
+          <label>I fixa (mol/L) <input id="dh-I" type="number" step="any" min="0" placeholder="calculada" disabled></label>
+        </div>
         <p class="hint"><a href="#" id="act-help-link">Equações e constantes dos modelos</a></p>
-      </section>
-    </aside>
+        <label class="temp">Temperatura <input id="temp" type="number" value="25" disabled
+          title="Nesta versão os cálculos são feitos apenas a 25 °C"> °C</label>
+        <h2 class="mt">Tipos de equilíbrio</h2>
+        <div class="kinds">
+          <label><input type="checkbox" name="kind" value="ABB" checked> Ácido-base</label>
+          <label><input type="checkbox" name="kind" value="complex" checked> Complexação</label>
+          <label><input type="checkbox" name="kind" value="S0" checked> Solubilidade (S0)</label>
+        </div>
+      </div>
+    </section>
 
-    <section class="results">
-      <div id="status"></div>
-      <div id="point-result"></div>
+    <div class="calc-row">
+      <button id="btn-point" class="big-btn" type="button">Calcular nessa Condição</button>
+    </div>
+    <div id="status"></div>
+
+    <!-- resultados do ponto -->
+    <section class="results-grid">
+      <div class="res-left">
+        <div id="summary" class="panel summary">pH = — · I = — mol/L</div>
+        <div class="panel">
+          <h2>Concentrações analíticas e sólidos (mol/L)</h2>
+          <div id="analytic"><p class="hint">Calcule uma condição para ver a tabela.</p></div>
+          <p class="hint">Total = solução + sólidos. Solução: [C<sub>j</sub>] + Σ ν<sub>ij</sub> c<sub>i</sub>
+            (espécies dissolvidas). Sólidos: Σ ν<sub>sj</sub> m<sub>s</sub> (precipitados).</p>
+          <div id="solids"></div>
+        </div>
+        <div class="panel">
+          <h2>Combinações: Σ[i] (mol/L)</h2>
+          <div id="combos"><p class="hint">Calcule uma condição para ver a tabela.</p></div>
+          <p class="hint">Diagonal: concentração livre do componente no equilíbrio. Fora da diagonal:
+            soma das concentrações no equilíbrio das espécies dissolvidas que contêm os dois componentes
+            (ν ≠ 0 em ambos; sólidos não entram).</p>
+        </div>
+        <button id="btn-graphs" class="graph-btn" type="button" aria-expanded="false">Gráficos</button>
+      </div>
+      <div id="point-result" class="panel"><p class="hint">Concentrações e atividades aparecem aqui.</p></div>
+    </section>
+
+    <!-- gráficos (abre pelo botão Gráficos) -->
+    <section id="graphs" class="panel graphs" hidden>
+      <h2>Concentrações no equilíbrio</h2>
       <div class="bar-ctrl">
         <label><input type="checkbox" id="bar-log" checked> eixo y logarítmico</label>
         <label>y mín <input id="bar-min" type="number" step="any" placeholder="auto"></label>
         <label>y máx <input id="bar-max" type="number" step="any" placeholder="auto"></label>
       </div>
       <div id="plot-bar" class="plot"></div>
+
+      <h2>Espécies de um componente (ponto calculado)</h2>
+      <div class="bar-ctrl">
+        <label>componente <select id="comp-dist"></select></label>
+        <label><input type="checkbox" id="comp-log"> eixo y logarítmico</label>
+      </div>
+      <div id="plot-comp" class="plot"></div>
+
+      <h2>Distribuição vs pH e incerteza</h2>
+      <div class="bar-ctrl">
+        <label>pH mín <input id="ph-min" type="number" value="0" step="0.1"></label>
+        <label>pH máx <input id="ph-max" type="number" value="14" step="0.1"></label>
+        <label>pontos <input id="ph-points" type="number" value="281" min="2" max="2001"></label>
+        <label>referência <select id="ref"></select></label>
+        <button id="btn-curve" class="small-btn" type="button">Curva de distribuição vs pH</button>
+        <label>σ log β <input id="mc-sd" type="number" value="0.05" step="0.01" min="0"></label>
+        <button id="btn-mc" class="small-btn" type="button">Incerteza (Monte Carlo)</button>
+      </div>
       <div class="bar-ctrl">
         <label><input type="checkbox" id="curve-log" checked> eixo y logarítmico (curva)</label>
         <label>pH mín <input id="curve-xmin" type="number" step="any" placeholder="auto"></label>
@@ -92,8 +143,10 @@
       </div>
       <div id="plot-dist" class="plot"></div>
       <div id="plot-ht" class="plot"></div>
+      <div id="mc-result"></div>
     </section>
   </main>
-  <script src="app.js"></script>
+  <script src="chem.js?v=0.8.2"></script>
+  <script src="app.js?v=0.8.2"></script>
 </body>
 </html>

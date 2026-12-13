@@ -2,6 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
+chcp 65001
 docker info >nul 2>&1
 if errorlevel 1 (
   echo Docker nao esta em execucao. Abra o Docker Desktop e tente novamente.

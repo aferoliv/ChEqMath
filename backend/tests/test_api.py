@@ -1,3 +1,4 @@
+import math
 """Testes da API (FastAPI TestClient). Usa o banco gerado pelo importador."""
 import os
 from pathlib import Path
@@ -120,3 +121,54 @@ def test_import_log(client):
     assert items and all({"level", "message"} <= set(x) for x in items)
     only = client.get("/api/import-log", params={"level": "info"}).json()["items"]
     assert only and all(x["level"] == "info" for x in only)
+
+
+def test_exclude_species(client):
+    """Excluir os clorocomplexos de Cd: o Cl⁻ fica todo livre e o Cd não forma CdClₙ."""
+    T = {"0019": 0.01, "0008": 0.05, "0095": 0.2}
+    sp = client.get("/api/species").json()["items"]
+    chloro = [s["code"] for s in sp if {c for c, _ in s["nu"]} >= {"0019", "0095"}]
+    assert chloro
+    full = client.post("/api/speciate", json={"totals": T}).json()
+    cut = client.post("/api/speciate", json={"totals": T, "exclude": chloro}).json()
+    assert full["converged"] and cut["converged"]
+    assert any(c in full["species"] for c in chloro)
+    assert not any(c in cut["species"] for c in chloro)
+    assert cut["free"]["0095"] == pytest.approx(0.2, rel=1e-9)
+
+
+def test_saturation_index(client):
+    """Solubilidade intrínseca: IAP = a(alvo)/S0; com sólido presente IAP = 1 (log 0);
+    sem precipitar, IAP > 1."""
+    r = client.post("/api/speciate", json={"totals": {"0019": 0.1, "0008": 0.05}}).json()
+    cd = {x["name"]: x for x in r["saturation"]}["Cd(OH)2(0)"]
+    assert cd["m"] > 0 and cd["log_IAP"] == pytest.approx(0.0, abs=1e-8)
+    assert cd["log_a_target"] == pytest.approx(cd["log_S0"], abs=1e-8)
+    assert cd["log_IAP_noprec"] > 0
+    tgt = next(k for k, v in r["names"].items() if v == "Cd(OH)2(0)" and k in r["species"])
+    assert cd["log_a_target"] == pytest.approx(math.log10(r["species"][tgt]) + r["log_gamma"].get(tgt, 0), abs=1e-9)
+
+
+def test_matrices(client):
+    m = client.post("/api/matrices", json={"totals": {"0019": 0.1, "0008": 0.05},
+                                            "exclude": []}).json()
+    codes = [c["code"] for c in m["components"]]
+    assert "0002" in codes and codes[-1] == "0001"          # água por último
+    oh = next(s for s in m["species"] if s["nu"] == {"0001": 1, "0002": -1})
+    assert oh["log_beta_ef"] == pytest.approx(-14.0, abs=0.01) and oh["z"] == -1
+    assert m["solids"] and m["solids"][0]["log_S0"] is not None
+
+
+def test_matrices_lists_excluded_species(client):
+    """A página de matrizes recebe todas as espécies, com as excluídas marcadas."""
+    full = client.post("/api/matrices", json={"totals": {"0019": 0.1, "0008": 0.05}}).json()
+    code = full["species"][0]["code"]
+    solid = full["solids"][0]["code"]
+    m = client.post("/api/matrices", json={"totals": {"0019": 0.1, "0008": 0.05},
+                                            "exclude": [code, solid]}).json()
+    assert len(m["species"]) == len(full["species"])
+    assert next(s for s in m["species"] if s["code"] == code)["excluded"] is True
+    assert m["solids"][0]["excluded"] is True
+    r = client.post("/api/speciate", json={"totals": {"0019": 0.1, "0008": 0.05},
+                                            "exclude": [solid]}).json()
+    assert not r["solids"] and not r["saturation"]

@@ -64,3 +64,54 @@ main.layout { grid-template-columns: 320px 230px minmax(0, 1fr); align-items: st
 #act-help h2 { margin-top: 0; font-size: 16px; }
 #act-help form { text-align: right; margin: 8px 0 0; }
 #act-help button { padding: 6px 16px; border-radius: 6px; border: 1px solid #94a3b8; background: #f1f5f9; cursor: pointer; }
+
+/* ---- layout v0.5: condições no topo, resultados abaixo ---- */
+main.page { display: block; padding: 16px; }
+.conditions { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(280px, 1.3fr) minmax(240px, 1fr); gap: 24px; align-items: start; }
+.cond-col h2 { margin-bottom: 6px; }
+.cond-col h2.mt { margin-top: 12px; }
+#act-model { width: 100%; padding: 5px; font-size: .9rem; }
+.act-params { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.temp { margin-top: 10px !important; padding: 6px 10px; border: 1px solid #0f766e; border-radius: 6px; display: inline-block !important; font-weight: 600; }
+.temp input { width: 56px !important; text-align: center; }
+.kinds label { display: inline-block !important; margin-right: 12px !important; }
+.calc-row { display: flex; justify-content: center; margin: 16px 0 8px; }
+.calc-row .big-btn { width: auto; min-width: 320px; margin: 0; }
+.results-grid { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.res-left { display: flex; flex-direction: column; gap: 12px; }
+.summary { font-size: 1.15rem; font-weight: 600; color: #0f172a; }
+#combos table { width: auto; }
+#combos th, #combos td { text-align: center; padding: 4px 10px; border: 1px solid #e2e8f0; }
+#combos th.row-h { text-align: left; }
+#combos th.sigma { font-size: 1.1rem; }
+.graph-btn { align-self: flex-start; padding: 12px 22px; font-size: 1rem; font-weight: 600; border: 0; border-radius: 8px; background: #1e5a7a; color: #fff; cursor: pointer; }
+.graph-btn:hover { background: #164660; }
+.graph-btn[aria-expanded="true"] { background: #164660; }
+.graphs { margin-top: 16px; }
+.small-btn { padding: 6px 12px; border: 0; border-radius: 6px; background: #0f766e; color: #fff; cursor: pointer; }
+.small-btn:hover { background: #115e59; }
+@media (max-width: 1000px) {
+  .conditions { grid-template-columns: 1fr 1fr; }
+  .results-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) { .conditions { grid-template-columns: 1fr; } }
+
+#eq-dialog { width: min(640px, 92vw); max-height: 80vh; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px 22px; }
+#eq-dialog::backdrop { background: rgba(15, 23, 42, 0.35); }
+#eq-dialog h2 { margin-top: 0; font-size: 16px; }
+#eq-dialog fieldset { border: 1px solid #e2e8f0; border-radius: 8px; margin: 10px 0; padding: 6px 12px 8px; }
+#eq-dialog legend { font-weight: 600; padding: 0 4px; }
+#eq-dialog fieldset label { display: block; margin: 2px 0 2px 18px; font-size: 14px; }
+.eq-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.eq-actions button { padding: 6px 16px; border-radius: 6px; border: 1px solid #94a3b8; background: #f1f5f9; cursor: pointer; }
+
+#solids h3 { font-size: .95rem; margin: 14px 0 4px; }
+.sat-table td, .sat-table th { white-space: nowrap; }
+#solids { overflow-x: auto; }
+
+.nav-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.nav-btn { padding: 6px 12px; border: 1px solid #0f766e; border-radius: 6px; background: #f0fdfa; color: #0f5f58; font-size: .85rem; cursor: pointer; }
+.nav-btn:hover { background: #ccfbf1; }
+
+/* sub/superíndices das fórmulas sem alterar a altura das linhas */
+sub, sup { line-height: 0; font-size: 0.75em; }

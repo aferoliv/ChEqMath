@@ -190,3 +190,21 @@ def test_water_convention_leaves_non_water_species_unchanged(species):
     from app.engine import effective_log_beta
     ac = _find(species, {ACETATE: 1, PROTON: 1})
     assert effective_log_beta(ac) == pytest.approx(ac.log_beta, abs=1e-12)
+
+
+def test_s0_with_base_ligand_converges():
+    """Cd(II) + NH3 (+ Cl⁻) com T_H+ = 0: precipitação de Cd(OH)2 com o NH3 como base.
+    Antes, o resíduo do H+ era escalado só por |T_H+| (≈ 0 → piso de 10⁻⁶) e o Newton estagnava."""
+    import math
+    from app.db import all_species
+    sp_all = all_species()
+    for T in ({"0019": 0.1, "0008": 0.05}, {"0019": 0.1, "0008": 0.05, "0095": 0.2},
+              {"0019": 0.1, "0008": 0.2}):
+        sp = engine.select_species(sp_all, set(T) | {PROTON}, kinds=["ABB", "complex", "S0"])
+        r = engine.solve(sp, T)
+        assert r.converged and r.residual < 1e-10
+        cap = next(s for s in sp if s.kind == "S0")
+        if r.solids.get(cap.code, 0) > 0:
+            assert math.log10(r.species[cap.cap_of]) == pytest.approx(cap.log_beta, abs=1e-8)
+        for j, t in T.items():
+            assert r.implied_totals[j] == pytest.approx(t, rel=1e-9)

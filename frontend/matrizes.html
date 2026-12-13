@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChEqMath · matrizes de entrada</title>
+  <link rel="stylesheet" href="style.css?v=0.8.2">
+  <style>
+    main.mat { display: block !important; padding: 16px; max-width: 1400px; margin: 0 auto; }
+    .mat .panel { margin-bottom: 16px; overflow-x: auto; }
+    .mat table { border-collapse: collapse; }
+    .mat th, .mat td { border: 1px solid #e2e8f0; padding: 4px 8px; text-align: center; white-space: nowrap; }
+    .mat th.row-h, .mat td.row-h { text-align: left; }
+    .mat td.zero { color: #cbd5e1; }
+    .mat td.sel { width: 28px; }
+    .mat tr.off td:not(.sel) { color: #cbd5e1 !important; text-decoration: line-through; text-decoration-color: #e2e8f0; }
+    .mat td.neg { color: #b91c1c; }
+    .mat th.sep, .mat td.sep { border-left: 2px solid #94a3b8; }
+    .mat .eq { font-family: Georgia, "Times New Roman", serif; font-size: 1rem; margin: 4px 0; }
+    .mat .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .mat .nav-btn { padding: 6px 12px; border: 1px solid #0f766e; border-radius: 6px; background: #f0fdfa; color: #0f5f58; cursor: pointer; }
+    .mat .toolbar button { padding: 5px 12px; border-radius: 6px; border: 1px solid #94a3b8; background: #f1f5f9; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ChEqMath</h1>
+    <span class="sub">Matrizes de entrada do cálculo · condição enviada pela página principal</span>
+  </header>
+  <main class="mat">
+    <div class="toolbar"><button type="button" id="btn-back" class="nav-btn">← Voltar à página principal</button></div>
+    <div id="mat-status" class="panel">carregando…</div>
+
+    <section class="panel">
+      <h2>Formulação</h2>
+      <p class="eq">ln c<sub>i</sub> = ln β<sub>i,ef</sub> + Σ<sub>j</sub> ν<sub>ij</sub> ln [C<sub>j</sub>] &nbsp;&nbsp;(+ correções de γ, se houver modelo de atividade)</p>
+      <p class="eq">T<sub>j</sub> = [C<sub>j</sub>] + Σ<sub>i</sub> ν<sub>ij</sub> c<sub>i</sub> + Σ<sub>s</sub> ν<sub>sj</sub> m<sub>s</sub></p>
+      <p class="eq">sólido s ativo: a<sub>alvo(s)</sub> = S<sub>0,s</sub> &nbsp;&nbsp;⇔&nbsp;&nbsp; IAP<sub>s</sub> = a<sub>alvo(s)</sub> / S<sub>0,s</sub> = 1</p>
+      <p class="hint">A água é componente com a = 1 (não é incógnita); sua coluna mostra ν<sub>água</sub>, usado só na conversão
+        log β<sub>ef</sub> = log β − ν<sub>água</sub>·log(1/55,6) das constantes referidas a 55,6 mol/L.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Componentes (vetores T e z)</h2>
+      <p class="hint">Nas matrizes abaixo, desmarque as espécies e os sólidos que não devem entrar no cálculo
+        (padrão: todos marcados). A seleção é compartilhada com a página principal e vale no próximo “Calcular”.</p>
+      <div id="mat-comps"></div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <h2 style="margin:0">Matriz estequiométrica das espécies dissolvidas (N<sub>q</sub>)</h2>
+        <button type="button" id="csv-nq">Baixar CSV</button>
+      </div>
+      <div id="mat-nq"></div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <h2 style="margin:0">Matriz dos sólidos (N<sub>c</sub>)</h2>
+        <button type="button" id="csv-nc">Baixar CSV</button>
+      </div>
+      <div id="mat-nc"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Fora do cálculo (desmarcadas aqui ou na janela de equilíbrios)</h2>
+      <div id="mat-ex"></div>
+    </section>
+  </main>
+  <script src="chem.js?v=0.8.2"></script>
+  <script src="matrizes.js?v=0.8.2"></script>
+</body>
+</html>

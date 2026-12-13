@@ -406,14 +406,19 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
 
     next_i = len(aq_recs) + 1
     for r in cap_recs:
-        target = next(
-            (a for a in aq_recs
-             if _norm(a["name"]) == _norm(r["name"]) and dict(a["nu"]) == dict(r["nu"])),
-            None,
-        )
+        # espécie aquosa alvo: mesma estequiometria; havendo mais de uma, prefere a de mesmo
+        # nome (ignorando o sufixo "(s)", ex.: 'AgCl(0)(s)' → 'AgCl(0)')
+        same_nu = [a for a in aq_recs if dict(a["nu"]) == dict(r["nu"])]
+        base = _norm(re.sub(r"\(s\)\s*$", "", str(r["name"]).strip(), flags=re.I))
+        target = next((a for a in same_nu if _norm(a["name"]) == base), same_nu[0] if same_nu else None)
         if target is None:
-            b.log.append(("erro", f"S0 '{r['name']}' sem espécie aquosa de mesmos componentes: ignorado"))
+            b.log.append(("erro", f"S0 '{r['name']}' sem espécie aquosa de mesma estequiometria "
+                                  f"(a espécie neutra dissolvida, ex. AgCl(0)): ignorado"))
             continue
+        if r["log_beta"] > 0:
+            b.log.append(("alerta", f"S0 '{r['name']}': log S0 = {r['log_beta']:+.2f} > 0 (S0 > 1 mol/L); "
+                                    f"a solubilidade intrínseca costuma ser log S0 = log K_s + log β "
+                                    f"(ex. AgCl: −9,74 + 3,04 = −6,70)"))
         r["code"] = f"SP{next_i:04d}"
         next_i += 1
         r["cap_of"] = target["code"]

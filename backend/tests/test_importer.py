@@ -242,3 +242,14 @@ def test_hydrolysis_alert_only_when_not_cumulative():
     assert not b.log                                    # cumulativas: sem mensagem
     _hydrolysis_series_alert(recs([(1, -10.1), (2, -10.3), (3, -9.9)]), b)
     assert b.log and "não decresce" in b.log[0][1]      # parece stepwise
+
+
+def test_s0_linked_by_stoichiometry_with_s_suffix(tmp_path):
+    """'AgCl(0)(s)' liga-se a 'AgCl(0)' pela estequiometria (sufixo '(s)' ignorado)."""
+    from app.importer import Built
+    b = build(XLSX)
+    names = {s["name"]: s for s in b.species}
+    for s in b.species:
+        if s["kind"] == "S0":
+            tgt = next(a for a in b.species if a["code"] == s["cap_of"])
+            assert dict(tgt["nu"]) == dict(s["nu"]) and tgt["kind"] != "S0"
