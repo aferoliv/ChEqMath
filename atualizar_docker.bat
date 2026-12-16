@@ -1,4 +1,8 @@
 @echo off
+
+start "" "C:\Users\andre\AppData\Local\Programs\DockerDesktop\Docker Desktop.exe"
+
+
 setlocal
 cd /d "%~dp0"
 

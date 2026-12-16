@@ -5,22 +5,24 @@ from typing import Literal
 
 import json
 import math
+from functools import lru_cache
 import sqlite3
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import engine
-from .db import all_species, component_charges, connect, db_path, list_categories, list_components
+from .db import (all_species, component_charges, connect, db_ion_sizes, db_path, list_categories,
+                 list_components, species_meta)
 from .importer import import_status_path
-from .engine import DAVIES_B, DH_ION_SIZE, PROTON, SOLVENT, ActivityModel
+from .engine import DAVIES_B, DH_ION_SIZE, PROTON, SOLID_KINDS, SOLVENT, ActivityModel
 
 APP_VERSION = "2.0.0-dev"   # mesma versão do pacote zip e de FRONT_VERSION em frontend/app.js
 app = FastAPI(title="Especiação API", version=APP_VERSION)
 
-VALID_KINDS = {"ABB", "complex", "S0"}
-DEFAULT_KINDS = ["ABB", "complex", "S0"]
+VALID_KINDS = {"ABB", "complex", "S0", "Ks"}
+DEFAULT_KINDS = ["ABB", "complex", "S0", "Ks"]
 
 
 class ActivityOptions(BaseModel):
@@ -31,6 +33,8 @@ class ActivityOptions(BaseModel):
     ionic_strength: float | None = Field(None, ge=0)   # I fixa (meio iônico); None = calculada
     exclude: list[str] | None = None                    # códigos de espécies excluídas do cálculo
     davies_b: float = Field(DAVIES_B, ge=0, le=1)      # termo linear de Davies (0,3; 0,2 em 1938)
+    db_ion_sizes: bool = True                           # usa å da base (componentes/espécies) quando houver
+    solid_mode: Literal["S0", "Ks"] = "S0"              # sólido com as duas formas: S0 (padrão) ou Ks
 
 
 class SpeciateRequest(ActivityOptions):
@@ -71,11 +75,13 @@ def _totals(raw: dict[str, float]) -> dict[str, float]:
 
 
 def _select(totals: dict[str, float], kinds: list[str], codes: list[str] | None = None,
-            exclude: list[str] | None = None):
+            exclude: list[str] | None = None, solid_mode: str = "S0"):
     """Espécies do cálculo. `exclude`: espécies que o usuário retirou (c_i = 0). Um S0 cuja
-    espécie aquosa alvo foi excluída também sai, pois não há mais o que limitar."""
+    espécie aquosa alvo foi excluída também sai, pois não há mais o que limitar.
+    `solid_mode`: sólido com S0 e Ks na base usa a forma escolhida (a outra sai)."""
     allowed = set(totals) | {PROTON}
     sp = engine.select_species(all_species(), allowed, kinds=kinds, codes=codes)
+    sp = engine.apply_solid_mode(sp, solid_mode)
     if exclude:
         ex = set(exclude)
         sp = [s for s in sp if s.code not in ex and (s.cap_of is None or s.cap_of not in ex)]
@@ -86,12 +92,14 @@ def _activity(req: ActivityOptions) -> ActivityModel:
     if req.activity == "ideal":
         # γ = 1; as cargas servem só para informar I = ½ Σ c z²
         return ActivityModel(charges=component_charges())
+    sizes = dict(db_ion_sizes()) if req.db_ion_sizes else {}
+    sizes.update(req.ion_sizes or {})
     return ActivityModel(
         model=req.activity,
         charges=component_charges(),
         davies_b=req.davies_b,
         ion_size=req.ion_size,
-        ion_sizes=dict(req.ion_sizes or {}),
+        ion_sizes=sizes,
         ionic_strength=req.ionic_strength,
     )
 
@@ -159,6 +167,41 @@ def api_version():
     return {"version": APP_VERSION}
 
 
+@lru_cache(maxsize=2048)
+def _depict_svg(smiles: str, width: int, height: int) -> str:
+    """Estrutura 2D (SVG) pelo RDKit: coordenadas CoordGen, cores por elemento, cargas e H explícitos."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+    from rdkit.Chem.Draw import rdMolDraw2D
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"SMILES inválido: {smiles}")
+    rdDepictor.SetPreferCoordGen(True)
+    rdDepictor.Compute2DCoords(mol)
+    d = rdMolDraw2D.MolDraw2DSVG(width, height)
+    o = d.drawOptions()
+    o.clearBackground = False
+    o.padding = 0.08
+    o.bondLineWidth = 2
+    o.minFontSize = 12
+    o.addStereoAnnotation = False
+    rdMolDraw2D.PrepareAndDrawMolecule(d, mol)
+    d.FinishDrawing()
+    return d.GetDrawingText()
+
+
+@app.get("/api/depict")
+def api_depict(smiles: str = Query(..., max_length=2000), w: int = Query(400, ge=100, le=2000),
+               h: int = Query(300, ge=100, le=2000)):
+    """SVG da estrutura 2D de um SMILES (RDKit)."""
+    try:
+        svg = _depict_svg(smiles, w, h)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return Response(content=svg, media_type="image/svg+xml",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/api/categories")
 def api_categories():
     conn = connect()
@@ -183,11 +226,16 @@ def api_components(categories: list[str] = Query(default=[])):
 @app.get("/api/species")
 def api_species(kinds: str = ",".join(DEFAULT_KINDS)):
     ks = _check_kinds(kinds.split(","))
-    items = [
-        {"code": s.code, "name": s.name, "kind": s.kind, "log_beta": s.log_beta,
-         "nu": [list(p) for p in s.nu], "cap_of": s.cap_of}
-        for s in all_species() if s.kind in ks
-    ]
+    meta = species_meta()
+    items = []
+    for s in all_species():
+        if s.kind not in ks:
+            continue
+        m = meta.get(s.code, {})
+        items.append({"code": s.code, "name": s.name, "kind": s.kind, "log_beta": s.log_beta,
+                      "nu": [list(p) for p in s.nu], "cap_of": s.cap_of,
+                      "ref": m.get("ref_logk"), "minteq": "MINTEQ" in (m.get("source") or ""),
+                      "smiles": m.get("smiles")})
     return {"items": items}
 
 
@@ -201,15 +249,15 @@ def _log_activities(r) -> dict:
 
 
 def _saturation(sp, r, r_noprec=None) -> list[dict]:
-    """Saturação dos sólidos possíveis (todos os S0 do sistema), pela solubilidade intrínseca.
+    """Saturação de todos os sólidos do sistema (S0 e Ks).
 
-    Para o sólido s, cuja espécie dissolvida pouco solúvel (alvo) tem solubilidade intrínseca S0:
-        IAP = a(alvo) / S0          →  log IAP = log a(alvo) − log S0
-    IAP < 1 subsaturado; IAP = 1 saturado (sólido presente); IAP > 1 supersaturado.
-    a(alvo) = γ_alvo·c_alvo; com a(alvo) = β_ef·Π a_j^ν, equivale a Π a_j^ν / (S0/β_ef).
+    S0 (solubilidade intrínseca): IAP = a(alvo)/S0 → SI = log a(alvo) − log S0.
+    Ks (produto de solubilidade): SI = log IAP − log Ks = Σ ν_j log a_j + log K_f (água: a = 1).
+    SI < 0 subsaturado; SI = 0 saturado (sólido presente); SI > 0 supersaturado.
     `r_noprec`: mesma condição sem nenhum sólido (solução hipotética antes de precipitar).
     """
     by_code = {s.code: s for s in sp}
+
     def log_a(res, code):
         if res is None:
             return None
@@ -217,23 +265,50 @@ def _saturation(sp, r, r_noprec=None) -> list[dict]:
         if not c or c <= 0:
             return None
         return math.log10(c) + res.log_gamma.get(code, 0.0)
+
+    def log_iap(res, s):
+        if res is None:
+            return None
+        tot = 0.0
+        for j, nu in s.nu:
+            if j == SOLVENT:
+                continue
+            x = res.free.get(j)
+            if not x or x <= 0:
+                return None
+            tot += nu * (math.log10(x) + res.log_gamma.get(j, 0.0))
+        return tot
+
     out = []
     for s in sp:
-        if s.kind != "S0" or s.cap_of not in by_code:
-            continue
-        tgt = by_code[s.cap_of]
-        la = log_a(r, tgt.code)
-        la0 = log_a(r_noprec, tgt.code) if r_noprec else la
-        out.append({
-            "code": s.code, "name": s.name, "target": tgt.name,
-            "nu": [list(p) for p in s.nu],
-            "log_S0": s.log_beta,
-            "log_a_target": la,
-            "log_IAP": None if la is None else la - s.log_beta,
-            "log_a_target_noprec": la0,
-            "log_IAP_noprec": None if la0 is None else la0 - s.log_beta,
-            "m": r.solids.get(s.code, 0.0),
-        })
+        if s.kind == "S0" and s.cap_of in by_code:
+            tgt = by_code[s.cap_of]
+            la = log_a(r, tgt.code)
+            la0 = log_a(r_noprec, tgt.code) if r_noprec else la
+            out.append({
+                "code": s.code, "name": s.name, "kind": "S0", "target": tgt.name,
+                "nu": [list(p) for p in s.nu],
+                "log_S0": s.log_beta, "log_K": s.log_beta,
+                "log_a_target": la, "log_value": la,
+                "log_IAP": None if la is None else la - s.log_beta,
+                "SI": None if la is None else la - s.log_beta,
+                "log_a_target_noprec": la0,
+                "log_IAP_noprec": None if la0 is None else la0 - s.log_beta,
+                "SI_noprec": None if la0 is None else la0 - s.log_beta,
+                "m": r.solids.get(s.code, 0.0),
+            })
+        elif s.kind == "Ks":
+            lks = -engine.effective_log_beta(s)          # log Ks (dissolução)
+            li = log_iap(r, s)
+            li0 = log_iap(r_noprec, s) if r_noprec else li
+            out.append({
+                "code": s.code, "name": s.name, "kind": "Ks", "target": None,
+                "nu": [list(p) for p in s.nu],
+                "log_Ks": lks, "log_K": lks, "log_value": li,
+                "log_IAP": li, "SI": None if li is None else li - lks,
+                "log_IAP_noprec": li0, "SI_noprec": None if li0 is None else li0 - lks,
+                "m": r.solids.get(s.code, 0.0),
+            })
     return out
 
 
@@ -243,13 +318,13 @@ def api_speciate(req: SpeciateRequest):
     totals = _totals(req.totals)
     if not totals and req.fixed_ph is None:
         raise HTTPException(422, "informe ao menos um total ou um pH fixo")
-    sp = _select(totals, req.kinds, req.species_codes, req.exclude)
+    sp = _select(totals, req.kinds, req.species_codes, req.exclude, req.solid_mode)
     fixed = {PROTON: 10.0 ** (-req.fixed_ph)} if req.fixed_ph is not None else None
     act = _activity(req)
     r = _run(lambda: engine.solve(sp, totals, fixed=fixed, activity=act))
     r0 = None
     if r.solids:   # mesma condição sem sólidos: quanto a solução estaria supersaturada
-        sp0 = [s for s in sp if s.kind != "S0"]
+        sp0 = [s for s in sp if s.kind not in SOLID_KINDS]
         try:
             r0 = engine.solve(sp0, totals, fixed=fixed, activity=act)
         except (ValueError, RuntimeError):
@@ -273,6 +348,7 @@ def api_speciate(req: SpeciateRequest):
         "I_iterations": r.I_iterations,
         "warnings": r.warnings,
         "names": _names(sp),
+        "solid_mode": req.solid_mode,
     }
 
 
@@ -291,7 +367,7 @@ def api_matrices(req: SpeciateRequest):
     de matrizes permita selecioná-las."""
     _check_kinds(req.kinds)
     totals = _totals(req.totals)
-    sp = _select(totals, req.kinds, req.species_codes)
+    sp = _select(totals, req.kinds, req.species_codes, solid_mode=req.solid_mode)
     ex = set(req.exclude or [])
     charges = component_charges()
     comp_names = {c["code"]: c["name"] for c in _components_all()}
@@ -302,8 +378,8 @@ def api_matrices(req: SpeciateRequest):
     def z_of(s):
         return sum(nu * charges.get(j, 0) for j, nu in s.nu if j != SOLVENT)
 
-    aq = [s for s in sp if s.kind != "S0"]
-    caps = [s for s in sp if s.kind == "S0"]
+    aq = [s for s in sp if s.kind not in SOLID_KINDS]
+    caps = [s for s in sp if s.kind in SOLID_KINDS]
     by_code = {s.code: s for s in sp}
     return {
         "components": [{
@@ -318,10 +394,14 @@ def api_matrices(req: SpeciateRequest):
             "excluded": s.code in ex,
         } for s in aq],
         "solids": [{
-            "code": s.code, "name": s.name, "target": by_code[s.cap_of].name if s.cap_of in by_code else None,
-            "log_S0": s.log_beta, "nu": dict(s.nu), "cap_of": s.cap_of,
+            "code": s.code, "name": s.name, "kind": s.kind,
+            "target": by_code[s.cap_of].name if s.cap_of in by_code else None,
+            "log_S0": s.log_beta if s.kind == "S0" else None,
+            "log_Ks": -engine.effective_log_beta(s) if s.kind == "Ks" else None,
+            "nu": dict(s.nu), "cap_of": s.cap_of,
             "excluded": s.code in ex, "target_excluded": s.cap_of in ex,
         } for s in caps],
+        "solid_mode": req.solid_mode,
         "excluded": [{"code": c, "name": (by_code.get(c).name if c in by_code else c)} for c in (req.exclude or [])],
         "kinds": req.kinds,
         "activity_model": req.activity,
@@ -337,7 +417,7 @@ def api_curve(req: CurveRequest):
     ref = req.ref or next(iter(totals))
     if ref not in totals:
         raise HTTPException(422, f"referência {ref} não está entre os totais informados")
-    sp = _select(totals, req.kinds, exclude=req.exclude)
+    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode)
     ph_values = [req.ph_min + i * (req.ph_max - req.ph_min) / (req.ph_points - 1)
                  for i in range(req.ph_points)]
     act = _activity(req)
@@ -353,7 +433,7 @@ def api_mc(req: MCRequest):
     totals = _totals(req.totals)
     if not totals and req.fixed_ph is None:
         raise HTTPException(422, "informe ao menos um total ou um pH fixo")
-    sp = _select(totals, req.kinds, exclude=req.exclude)
+    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode)
     fixed = {PROTON: 10.0 ** (-req.fixed_ph)} if req.fixed_ph is not None else None
     act = _activity(req)
     res = _run(lambda: engine.monte_carlo(sp, totals, fixed=fixed, sd=req.sd, n=req.n, seed=req.seed,

@@ -22,6 +22,20 @@ Regras, de acordo com Teoria.docx:
   Célula de carga vazia: metal pelo nome ('(II)', '(2+)') com alerta; sem isso, carga desconhecida
   (NULL) e alerta — o cálculo com Debye–Hückel recusa esse componente.
 
+v2 — base Visual MINTEQ:
+- aba 'Species MINTEQ' (cabeçalho na linha 1; até 6 componentes): espécies aquosas (ABB/complex) e
+  sólidos por produto de solubilidade (tipo 'Ks', coluna log K = log Ks de DISSOLUÇÃO; no banco
+  log_beta = −log Ks, constante de formação do sólido). Coluna 'água (convenção)': 1 = a_água = 1
+  (padrão MINTEQ, sem conversão); 55,6 = referida à água molar (como a aba Species).
+- A aba Species (curada) prevalece: espécie da aba MINTEQ com a mesma estequiometria de uma espécie
+  já lida é descartada (registro 'info').
+- Coeficientes podem ser fracionários (ex.: hidratos com 2,5 H2O).
+- aba components: colunas opcionais por cabeçalho 'å (Å)' (tamanho iônico para Debye–Hückel) e
+  'MINTEQ ID'. A carga continua só pela regra z = q_max − n_H (coluna 'Maximum Electrical Charge').
+  Componentes MINTEQ escritos como hidroxocomplexo foram passados ao aquoíon (ex.: Hg(OH)2 → Hg2+);
+  ácidos fortes sem forma protonada na base (HCl, HBr, HI, HNO3, HClO4…) têm o pKa na aba pKa,
+  que só conta para n_H.
+
 Uso:
     python -m app.importer [--xlsx CAMINHO] [--db CAMINHO]
 """
@@ -47,7 +61,7 @@ CHARGE_ROMAN_RE = re.compile(r"\(\s*(VI|IV|V|I{1,3})\s*\)")
 CHARGE_PLUS_RE = re.compile(r"\(\s*(\d)\s*\+\s*\)")
 CHARGE_TXT_RE = re.compile(r"^([+-]?)(\d*)([+-]?)$")
 SKIP_SYSTEMS = {"acid - strong", "base - strong", "test"}
-ALIASES = {"acetic acid": "acetate"}  # nome na aba pKa -> nome do componente
+ALIASES = {"acetic acid": "acetate", "hydroxilammona": "hydroxilammina"}  # nome na aba pKa -> componente
 SCHEMA = Path(__file__).with_name("schema.sql")
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_XLSX = REPO / "data" / "componentes_e_especies_ChEq_Math.xlsx"
@@ -143,9 +157,12 @@ def _component_columns(header: list) -> dict:
     code = find(lambda x: x in ("code", "código", "codigo"))
     charge = find(lambda x: "charge" in x or "carga" in x)
     cats = [k for k, x in enumerate(h) if x.startswith("categor")]
+    extra = {"size": find(lambda x: x.startswith("å")), "minteq": find(lambda x: x == "minteq id"),
+             "smiles": find(lambda x: x == "smiles"), "smiles_form": find(lambda x: x == "smiles (componente)")}
     if code is None:
-        return {"name": 0, "charge": 1, "code": 2, "cats": [3, 4, 5]}
-    return {"name": 0, "charge": charge, "code": code, "cats": cats}
+        return {"name": 0, "charge": 1, "code": 2, "cats": [3, 4, 5], "size": None, "minteq": None,
+                "smiles": None, "smiles_form": None}
+    return {"name": 0, "charge": charge, "code": code, "cats": cats, **extra}
 
 
 def _read_components(ws, b: "Built") -> list:
@@ -175,6 +192,12 @@ def _read_components(ws, b: "Built") -> list:
             cat = str(cell).strip().lower()
             if cat not in cats:
                 cats.append(cat)
+        size = _num(get(row, col.get("size")))
+        mid = _num(get(row, col.get("minteq")))
+        smiles = get(row, col.get("smiles"))
+        smiles = str(smiles).strip() if smiles not in (None, "") else None
+        smiles_form = get(row, col.get("smiles_form"))
+        smiles_form = str(smiles_form).strip() if smiles_form not in (None, "") else None
         out.append({
             "code": code,
             "name": str(name).strip(),
@@ -182,6 +205,10 @@ def _read_components(ws, b: "Built") -> list:
             "charge_max": qmax,
             "charge": None,
             "charge_src": None,
+            "ion_size": size if size and size > 0 else None,
+            "minteq_id": int(mid) if mid is not None else None,
+            "smiles": smiles,
+            "smiles_form": smiles_form,
             "categories": cats,
         })
     return out
@@ -216,8 +243,8 @@ def _assign_charges(b: "Built", aq_recs: list, n_pka: dict | None = None) -> Non
         d = dict(r["nu"])
         if len(d) == 2 and d.get(PROTON, 0) > 0:
             (x,) = set(d) - {PROTON}
-            if d[x] == 1:
-                n_h[x] = max(n_h.get(x, 0), d[PROTON])
+            if d[x] == 1 and float(d[PROTON]).is_integer():
+                n_h[x] = max(n_h.get(x, 0), int(d[PROTON]))
     for c in b.components:
         code, name, q = c["code"], c["name"], c["charge_max"]
         if code == SOLVENT:
@@ -259,17 +286,46 @@ def _expand_categories(b: "Built") -> None:
 
 
 KIND_ALIASES = {"abb": "ABB", "complex": "complex", "complexo": "complex",
-                "s0": "S0", "so": "S0", "s₀": "S0"}
+                "s0": "S0", "so": "S0", "s₀": "S0", "ks": "Ks", "kps": "Ks", "ksp": "Ks"}
 
 
 def _norm_kind(kind):
-    """Tipo da coluna B da aba Species → 'ABB' | 'complex' | 'S0' (sem distinguir maiúsculas;
+    """Tipo da coluna B da aba Species → 'ABB' | 'complex' | 'S0' | 'Ks' (sem distinguir maiúsculas;
     'So' com letra O é aceito como 'S0'). Tipo desconhecido → None."""
     return KIND_ALIASES.get(str(kind).strip().lower())
 
 
+def _header_index(ws) -> dict:
+    """{cabeçalho normalizado: índice da coluna} da linha 1."""
+    head = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())
+    return {_norm(h): k for k, h in enumerate(head) if h is not None and str(h).strip()}
+
+
+def _opt(row, idx):
+    return row[idx] if idx is not None and idx < len(row) else None
+
+
+def _find_col(hidx: dict, *starts):
+    return next((k for h, k in hidx.items() if any(h.startswith(s) for s in starts)), None)
+
+
+def _extra_fields(row, hidx) -> dict:
+    """Colunas opcionais (por cabeçalho): å, b, ΔrH°, referências, ID MINTEQ."""
+    size = _num(_opt(row, _find_col(hidx, "å")))
+    dh = _num(_opt(row, _find_col(hidx, "δrh", "Δrh".lower())))
+    mid = _num(_opt(row, _find_col(hidx, "minteq id")))
+    ref = _opt(row, _find_col(hidx, "ref log k"))
+    smi = _opt(row, hidx.get("smiles"))
+    return {"smiles": str(smi).strip() if smi not in (None, "") else None,
+            "ion_size": size if size and size > 0 else None,
+            "delta_h": dh,
+            "ref_logk": str(ref).strip() if ref else None,
+            "minteq_id": int(mid) if mid is not None else None}
+
+
 def _read_explicit_species(ws, b: Built) -> list:
     recs = []
+    hidx = _header_index(ws)
     for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
         name, kind = row[0], row[1]
         if not name or not kind:
@@ -305,7 +361,7 @@ def _read_explicit_species(ws, b: Built) -> list:
         name = str(name).strip()
         if str_kind is None:
             b.log.append(("erro", f"Species linha {r_i} ({name}): tipo {str(kind).strip()!r} desconhecido "
-                                  f"(use ABB, complex ou S0); linha ignorada"))
+                                  f"(use ABB, complex, S0 ou Ks); linha ignorada"))
             continue
         if str(kind).strip() != str_kind:
             b.log.append(("alerta", f"Species linha {r_i} ({name}): tipo {str(kind).strip()!r} lido como "
@@ -315,9 +371,89 @@ def _read_explicit_species(ws, b: Built) -> list:
         if not _sign_ok(dict(nu_t), raw):
             b.log.append(("alerta", f"{name} (linha {r_i}): log K = {raw:+.2f} com sinal inconsistente "
                                     f"com a estequiometria; verificar na planilha"))
-        recs.append({"name": name, "kind": str_kind, "nu": nu_t, "log_beta": raw,
-                     "log_beta_raw": raw, "source": "planilha:Species", "note": None, "row": r_i})
+        recs.append({"name": name, "kind": str_kind, "nu": nu_t,
+                     "log_beta": -raw if str_kind == "Ks" else raw,
+                     "log_beta_raw": raw, "source": "planilha:Species", "note": None, "row": r_i,
+                     "water_ref": 1 if SOLVENT in dict(nu_t) else 0, "sheet": "Species",
+                     **_extra_fields(row, hidx)})
     return recs
+
+
+def _read_minteq_species(ws, b: Built) -> list:
+    """Aba 'Species MINTEQ' (cabeçalho na linha 1): espécie, tipo, componente 1..6, ν 1..6, log K,
+    água (convenção) e colunas opcionais. Tipo Ks: log K = log Ks de dissolução."""
+    hidx = _header_index(ws)
+    comp_cols = [hidx.get(f"componente {i}") for i in range(1, 7)]
+    nu_cols = [hidx.get(f"ν {i}") for i in range(1, 7)]
+    k_col = hidx.get("log k")
+    w_col = _find_col(hidx, "água")
+    if k_col is None or comp_cols[0] is None or nu_cols[0] is None:
+        b.log.append(("erro", f"aba {ws.title}: cabeçalho sem 'componente 1', 'ν 1' ou 'log K'; aba ignorada"))
+        return []
+    recs = []
+    for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+        name, kind = _opt(row, 0), _opt(row, 1)
+        if not name or not kind:
+            continue
+        name = str(name).strip()
+        str_kind = _norm_kind(kind)
+        if str_kind is None:
+            b.log.append(("erro", f"{ws.title} linha {r_i} ({name}): tipo {str(kind).strip()!r} desconhecido; "
+                                  f"linha ignorada"))
+            continue
+        nu, ok = {}, True
+        for cc, nc in zip(comp_cols, nu_cols):
+            comp = _opt(row, cc)
+            if comp is None or str(comp).strip() == "":
+                continue
+            value = _num(_opt(row, nc))
+            if value is None:
+                b.log.append(("erro", f"{ws.title} linha {r_i} ({name}): coeficiente ausente para {comp}"))
+                ok = False
+                break
+            if value == 0:
+                continue
+            key = str(comp).strip()
+            nu[key] = nu.get(key, 0) + (int(value) if float(value).is_integer() else value)
+        raw = _num(_opt(row, k_col))
+        if not ok:
+            continue
+        if raw is None:
+            b.log.append(("erro", f"{ws.title} linha {r_i} ({name}): log K inválido"))
+            continue
+        wconv = _num(_opt(row, w_col))
+        water_ref = 1 if (wconv is not None and abs(wconv - 55.6) < 0.1 and SOLVENT in nu) else 0
+        recs.append({"name": name, "kind": str_kind, "nu": tuple(nu.items()),
+                     "log_beta": -raw if str_kind == "Ks" else raw, "log_beta_raw": raw,
+                     "source": f"planilha:{ws.title}", "note": None, "row": r_i, "water_ref": water_ref,
+                     "sheet": ws.title, **_extra_fields(row, hidx)})
+    return recs
+
+
+def _dedupe_species(recs: list, b: Built) -> list:
+    """Mesma estequiometria e mesmo tipo de fase: fica a 1ª (a aba Species vem antes da MINTEQ).
+    Sólidos Ks com o mesmo nome também são únicos; S0 não entram (ligados a uma espécie aquosa)."""
+    seen, out = {}, []
+    for r in recs:
+        if r["kind"] in ("ABB", "complex"):
+            key = ("aq", tuple(sorted(dict(r["nu"]).items())))
+        elif r["kind"] == "Ks":
+            key = ("Ks", r["name"].lower())
+        else:
+            out.append(r)
+            continue
+        if key in seen:
+            first = seen[key]
+            if first["sheet"] != r["sheet"]:
+                b.log.append(("info", f"{r['sheet']} linha {r['row']} ({r['name']}): mesma estequiometria de "
+                                      f"'{first['name']}' ({first['sheet']}); mantida a de {first['sheet']}"))
+            else:
+                b.log.append(("alerta", f"{r['sheet']} linha {r['row']} ({r['name']}): repetida "
+                                        f"('{first['name']}', linha {first['row']}); mantida a 1ª"))
+            continue
+        seen[key] = r
+        out.append(r)
+    return out
 
 
 def _hydrolysis_series_alert(recs: list, b: Built) -> None:
@@ -388,10 +524,15 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
     _dedupe_components(b)
     _expand_categories(b)
 
-    explicit = _check_species_components(_read_explicit_species(_sheet(wb, "species"), b), b)
+    explicit = _read_explicit_species(_sheet_exact(wb, "species"), b)
     _hydrolysis_series_alert(explicit, b)
-    aq_recs = [r for r in explicit if r["kind"] != "S0"]
+    ws_m = next((w for w in wb.worksheets if _norm(w.title) == "species minteq"), None)
+    if ws_m is not None:
+        explicit += _read_minteq_species(ws_m, b)
+    explicit = _dedupe_species(_check_species_components(explicit, b), b)
+    aq_recs = [r for r in explicit if r["kind"] in ("ABB", "complex")]
     cap_recs = [r for r in explicit if r["kind"] == "S0"]
+    ks_recs = [r for r in explicit if r["kind"] == "Ks"]
     try:
         ws_pka = _sheet(wb, "pka")
     except Exception:
@@ -401,7 +542,6 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
     for i, r in enumerate(aq_recs, start=1):
         r["code"] = f"SP{i:04d}"
         r["cap_of"] = None
-        r["water_ref"] = 1 if SOLVENT in dict(r["nu"]) else 0
         b.species.append(r)
 
     next_i = len(aq_recs) + 1
@@ -426,7 +566,21 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
         r["water_ref"] = 0
         b.species.append(r)
 
+    for r in ks_recs:
+        r["code"] = f"SP{next_i:04d}"
+        next_i += 1
+        r["cap_of"] = None
+        b.species.append(r)
     return b
+
+
+def _sheet_exact(wb, name: str):
+    """Aba com o nome exato (sem distinguir maiúsculas nem espaços nas pontas)."""
+    for ws in wb.worksheets:
+        if _norm(ws.title) == name:
+            return ws
+    raise KeyError(f"aba '{name}' não encontrada na planilha "
+                   f"(abas existentes: {', '.join(w.title for w in wb.worksheets)})")
 
 
 def write_db(b: Built, db_path: Path) -> None:
@@ -445,8 +599,10 @@ def _write_db_file(b: Built, db_path: Path) -> None:
     try:
         conn.executescript(SCHEMA.read_text(encoding="utf-8"))
         conn.executemany(
-            "INSERT INTO components(code, name, is_solvent, charge_max, charge) VALUES (?, ?, ?, ?, ?)",
-            [(c["code"], c["name"], c["is_solvent"], c.get("charge_max"), c.get("charge"))
+            "INSERT INTO components(code, name, is_solvent, charge_max, charge, ion_size, minteq_id, smiles, "
+            "smiles_form) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(c["code"], c["name"], c["is_solvent"], c.get("charge_max"), c.get("charge"),
+              c.get("ion_size"), c.get("minteq_id"), c.get("smiles"), c.get("smiles_form"))
              for c in b.components],
         )
         conn.executemany(
@@ -454,10 +610,11 @@ def _write_db_file(b: Built, db_path: Path) -> None:
             [(c["code"], cat) for c in b.components for cat in c["categories"]],
         )
         conn.executemany(
-            "INSERT INTO species(code, name, kind, log_beta, log_beta_raw, cap_of, water_ref, source, note) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO species(code, name, kind, log_beta, log_beta_raw, cap_of, water_ref, source, note, "
+            "ion_size, delta_h, ref_logk, minteq_id, smiles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(s["code"], s["name"], s["kind"], s["log_beta"], s["log_beta_raw"],
-              s["cap_of"], s.get("water_ref", 0), s["source"], s["note"]) for s in b.species],
+              s["cap_of"], s.get("water_ref", 0), s["source"], s["note"], s.get("ion_size"),
+              s.get("delta_h"), s.get("ref_logk"), s.get("minteq_id"), s.get("smiles")) for s in b.species],
         )
         conn.executemany(
             "INSERT INTO stoich(species_code, comp_code, nu) VALUES (?, ?, ?)",

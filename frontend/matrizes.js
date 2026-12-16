@@ -1,7 +1,7 @@
 // Página "matrizes de entrada": lê a condição gravada pela página principal (localStorage)
 // e mostra os componentes, N_q (espécies dissolvidas) e N_c (sólidos) devolvidos por /api/matrices.
 const $ = (id) => document.getElementById(id);
-const KIND = { ABB: "ácido-base", complex: "complexo", S0: "sólido (S0)" };
+const KIND = { ABB: "ácido-base", complex: "complexo", S0: "sólido (S0)", Ks: "sólido (Ks)" };
 let data = null;
 let body = null;
 const excl = new Set(); // espécies (e sólidos) fora do cálculo; sincronizado com a página principal
@@ -135,13 +135,13 @@ function renderNq() {
 function renderNc() {
   const box = $("mat-nc");
   if (!data.solids.length) {
-    box.innerHTML = '<p class="hint">Nenhum sólido (S0) no sistema.</p>';
+    box.innerHTML = '<p class="hint">Nenhum sólido (S0 ou Ks) no sistema.</p>';
     return;
   }
   const comps = data.components;
   const t = document.createElement("table");
-  header(t, [[""], ["sólido", "row-h"], ["espécie alvo (aq)", "row-h"],
-    ...comps.map((c, k) => [c.name, k === 0 ? "sep" : ""]), ["log S₀", "sep"]]);
+  header(t, [[""], ["sólido", "row-h"], ["tipo"], ["espécie alvo (aq)", "row-h"],
+    ...comps.map((c, k) => [c.name, k === 0 ? "sep" : ""]), ["log S₀", "sep"], ["log Ks"]]);
   const tb = t.createTBody();
   allBox(t.tHead.rows[0].cells[0], data.solids.map((s) => s.code), renderNc);
   data.solids.forEach((s) => {
@@ -150,15 +150,17 @@ function renderNc() {
     const tgtOff = excl.has(s.cap_of);
     selBox(tr, s.code, tgtOff, tgtOff ? "a espécie alvo foi desmarcada: o sólido não entra no cálculo" : "");
     if (tgtOff) tr.classList.add("off");
-    cell(tr, s.name, "row-h", true); cell(tr, s.target || "—", "row-h", true);
+    cell(tr, s.name, "row-h", true); cell(tr, s.kind === "Ks" ? "Ks" : "S₀"); cell(tr, s.target || "—", "row-h", true);
     comps.forEach((c, k) => nuCell(tr, s.nu[c.code] || 0, k === 0));
-    cell(tr, dec(s.log_S0, 3), "sep");
+    cell(tr, s.log_S0 === null ? "—" : dec(s.log_S0, 3), "sep");
+    cell(tr, s.log_Ks === null ? "—" : dec(s.log_Ks, 3));
   });
   box.replaceChildren(t);
   const p = document.createElement("p");
   p.className = "hint";
-  p.textContent = "S₀: solubilidade intrínseca (atividade de saturação da espécie dissolvida alvo). " +
-    "Saturação: IAP = a(alvo)/S₀ = 1.";
+  p.textContent = "S₀: solubilidade intrínseca (atividade de saturação da espécie dissolvida alvo); saturação: " +
+    "a(alvo)/S₀ = 1. Ks: produto de solubilidade (dissolução); saturação: Π a_j^ν = Ks (água: a = 1). " +
+    `Sólido com as duas formas: usa ${data.solid_mode === "Ks" ? "Ks" : "S₀"} (opção da página principal).`;
   box.append(p);
 }
 
@@ -187,9 +189,9 @@ function csv(kind) {
     data.species.forEach((s) => rows.push([excl.has(s.code) ? "nao" : "sim", s.name, s.kind, s.z,
       ...comps.map((c) => s.nu[c.code] || 0), s.log_beta, s.log_beta_ef]));
   } else {
-    rows.push(["no_calculo", "solido", "alvo", ...comps.map((c) => c.name), "logS0"]);
-    data.solids.forEach((s) => rows.push([excl.has(s.code) || excl.has(s.cap_of) ? "nao" : "sim", s.name, s.target,
-      ...comps.map((c) => s.nu[c.code] || 0), s.log_S0]));
+    rows.push(["no_calculo", "solido", "tipo", "alvo", ...comps.map((c) => c.name), "logS0", "logKs"]);
+    data.solids.forEach((s) => rows.push([excl.has(s.code) || excl.has(s.cap_of) ? "nao" : "sim", s.name, s.kind,
+      s.target ?? "", ...comps.map((c) => s.nu[c.code] || 0), s.log_S0 ?? "", s.log_Ks ?? ""]));
   }
   const text = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(";")).join("\n");
   const a = document.createElement("a");
