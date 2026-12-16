@@ -180,3 +180,12 @@ def test_depict_svg(client):
     assert r.headers["content-type"].startswith("image/svg+xml")
     assert "<svg" in r.text and "viewBox" in r.text
     assert client.get("/api/depict", params={"smiles": "C1CC"}).status_code == 422
+
+
+def test_fixed_ph_ignores_proton_total(client):
+    """pH fixo: H⁺ deixa de ser incógnita; o total de H⁺ informado é ignorado e T_H⁺ sai implícito."""
+    base = {"totals": {"0002": 0.05, "0003": 0.01}, "fixed_ph": 5.0}
+    r = client.post("/api/speciate", json=base).json()
+    assert abs(r["ph"] - 5.0) < 1e-9
+    r2 = client.post("/api/speciate", json={**base, "totals": {"0003": 0.01}}).json()
+    assert abs(r["implied_totals"]["0002"] - r2["implied_totals"]["0002"]) < 1e-12

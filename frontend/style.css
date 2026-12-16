@@ -169,3 +169,12 @@ tr.has-struct:hover td { background: #f0fdfa; }
 .graph-card.span2 { grid-column: 1 / -1; }
 .graph-card .plot { width: 100%; }
 @media (max-width: 1000px) { .graph-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* pH fixo */
+.calc-row .ph-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-right: 18px; padding: 8px 12px;
+  border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; font-size: .92rem; }
+.calc-row .ph-fix.on { border-color: #0f766e; background: #f0fdfa; }
+.ph-fix input[type=number] { width: 72px; padding: 3px 6px; text-align: center; font: inherit; }
+.ph-fix [hidden] { display: none; }
+body.ph-fixed #comp-list .row[data-code="0002"],
+body.ph-fixed #comp-list .row[data-code="__OH__"] { opacity: .45; }

@@ -139,6 +139,41 @@ function solidMode() {
   return document.querySelector("input[name=solid-mode]:checked")?.value || "S0";
 }
 
+// pH fixo: H⁺ deixa de ser incógnita (a_H⁺ = 10^−pH); os totais de H⁺/OH⁻ informados não entram
+// e o T_H⁺ necessário para manter o pH sai em implied_totals.
+function fixedPH() {
+  if (!$("ph-fix").checked) return null;
+  const v = parseFloat($("ph-fix-val").value);
+  if (!Number.isFinite(v)) throw new Error("Informe um valor numérico de pH fixo.");
+  return v;
+}
+
+function calcTotals() {
+  const t = totals();
+  if ($("ph-fix").checked) delete t[PROTON];
+  return t;
+}
+
+function fixedOpts() {
+  const ph = fixedPH();
+  return ph === null ? {} : { fixed_ph: ph };
+}
+
+function syncFixedPH() {
+  const on = $("ph-fix").checked;
+  $("ph-fix-val").disabled = !on;
+  $("ph-fix-hint").hidden = !on;
+  document.querySelector(".ph-fix").classList.toggle("on", on);
+  document.body.classList.toggle("ph-fixed", on);
+  $("btn-point").textContent = on ? "Calcular no pH fixo" : "Calcular nessa Condição";
+}
+
+function setupFixedPH() {
+  $("ph-fix").addEventListener("change", syncFixedPH);
+  $("ph-fix-val").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-point").click(); });
+  syncFixedPH();
+}
+
 function calcOpts() {
   return { ...activityOpts(), exclude: [...excluded], solid_mode: solidMode() };
 }
@@ -807,7 +842,8 @@ function renderSaturation(r) {
 
 // Abre a página de matrizes de entrada com a condição atual (mesmo corpo do cálculo do ponto).
 function openMatrices() {
-  const body = { totals: totals(), kinds: kinds(), ...calcOpts() };
+  let body;
+  try { body = { totals: calcTotals(), kinds: kinds(), ...calcOpts(), ...fixedOpts() }; } catch (e) { return status(e.message, true); }
   try { localStorage.setItem("cheqmath.matrices", JSON.stringify(body)); } catch (err) { /* sem storage */ }
   // aba com nome fixo: reaproveitada (e recarregada com a condição atual) em vez de abrir outra
   const w = window.open("matrizes.html", "cheqmath-matrizes");
@@ -872,14 +908,24 @@ function toggleGraphs() {
 }
 
 async function runPoint() {
-  const body = { totals: totals(), kinds: kinds(), ...calcOpts() };
+  const body = { totals: calcTotals(), kinds: kinds(), ...calcOpts(), ...fixedOpts() };
   status("calculando…");
   const r = await api("/api/speciate", body);
   Object.assign(names, r.names);
   const out = $("point-result");
   out.textContent = "";
   const lbl = MODEL_LABEL[r.activity_model];
-  $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L`;
+  if (body.fixed_ph !== undefined) {
+    const tH = r.implied_totals?.[PROTON];
+    $("summary").textContent = `pH = ${dec(body.fixed_ph, 2)} (fixo)   ·   ` +
+      (Number.isFinite(tH) ? `T(H⁺) necessário = ${fmt(tH)} mol/L   ·   ` : "") +
+      `I = ${fmt(r.ionic_strength)} mol/L`;
+    $("summary").title = "T_H⁺: prótons a adicionar (positivo, ácido) ou retirar (negativo, base) para manter o pH, " +
+      "contados em relação às formas dos componentes (balanço de prótons).";
+  } else {
+    $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L`;
+    $("summary").title = "";
+  }
   const h = document.createElement("p");
   h.className = "hint";
   h.textContent = (lbl ? `${lbl} (${r.I_iterations} it. em I)` : "γ = 1 (sem correção de atividade)") +
@@ -943,7 +989,8 @@ async function runPoint() {
 async function runMC() {
   status("Monte Carlo…");
   const r = await api("/api/mc", {
-    totals: totals(),
+    ...fixedOpts(),
+    totals: calcTotals(),
     kinds: kinds(),
     sd: parseFloat($("mc-sd").value),
     n: 300,
@@ -1290,6 +1337,7 @@ function collectConditions() {
     activity: { model: activityModel(), ion_size: val("dh-a"), ionic_strength: val("dh-I"), db_ion_sizes: chk("dh-db") },
     kinds: [...document.querySelectorAll("input[name=kind]")].filter((x) => x.checked).map((x) => x.value),
     solid_mode: solidMode(),
+    fixed_ph: { on: chk("ph-fix"), value: val("ph-fix-val") },
     // só as exclusões que valem para os componentes atuais (espécies dissolvidas e sólidos possíveis)
     excluded: (() => {
       const rel = new Set([...candidateGroups().flatMap(([, codes]) => codes), ...possibleSolids().map((x) => x.code)]);
@@ -1347,6 +1395,13 @@ async function applyConditions(data) {
   if (Array.isArray(data.kinds)) {
     document.querySelectorAll("input[name=kind]").forEach((x) => { x.checked = data.kinds.includes(x.value); });
   }
+  if (data.fixed_ph) {
+    $("ph-fix").checked = !!data.fixed_ph.on;
+    if (data.fixed_ph.value !== undefined && data.fixed_ph.value !== "") $("ph-fix-val").value = data.fixed_ph.value;
+  } else {
+    $("ph-fix").checked = false;
+  }
+  syncFixedPH();
   const mode = data.solid_mode === "Ks" ? "Ks" : "S0";
   document.querySelector(`input[name=solid-mode][value="${mode}"]`).checked = true;
   // exclusões
@@ -1532,6 +1587,7 @@ async function init() {
     refreshStructSelect();
     $("btn-add").addEventListener("click", addSelected);
     setupCombo();
+    setupFixedPH();
     $("act-model").addEventListener("change", () => {
       const m = activityModel();
       $("dh-a").disabled = m !== "dh_ext";
