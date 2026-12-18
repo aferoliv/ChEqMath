@@ -1,4 +1,4 @@
-const FRONT_VERSION = "1.0.0"; // mesma versão de APP_VERSION em backend/app/main.py
+const FRONT_VERSION = "2.0.0"; // mesma versão de APP_VERSION em backend/app/main.py
 const $ = (id) => document.getElementById(id);
 const OPENED_AS_FILE = location.protocol === "file:";
 const ALL = "__all__";
@@ -6,8 +6,10 @@ const PROTON = "0002";
 const WATER = "0001";
 const WATER_CONC = 55.6; // mol/L, água pura (usada só para exibição)
 const nuOf = {}; // código da espécie → [[componente, ν], ...]
-const speciesInfo = {}; // código da espécie → {name, kind, log_beta, cap_of}
+const speciesInfo = {}; // código da espécie → {name, kind, log_beta, cap_of, ref, minteq}
+const SOLID_KINDS = ["S0", "Ks"];
 const excluded = new Set(); // espécies retiradas do cálculo pelo usuário (janela de equilíbrios)
+const smilesOf = {}; // código do componente → SMILES (coluna SMILES da aba components)
 let names = {};
 
 function status(msg, isError = false) {
@@ -16,7 +18,7 @@ function status(msg, isError = false) {
   el.className = isError ? "error" : "";
 }
 
-const API_DOWN = "A API não está respondendo (o container da API não subiu ou caiu). Veja o motivo com: docker compose -p especiacao logs api --tail 40";
+const API_DOWN = "A API não está respondendo (o container da API não subiu ou caiu). Veja o motivo com: docker compose -p cheqmath-v2 logs api --tail 40";
 
 // Faixa de aviso no topo da página (erros da planilha, API fora do ar).
 function banner(level, title, lines = [], hint = "") {
@@ -40,7 +42,7 @@ function banner(level, title, lines = [], hint = "") {
     });
     if (lines.length > 15) {
       const li = document.createElement("li");
-      li.textContent = `… e mais ${lines.length - 15}. Lista completa: docker compose -p especiacao logs api`;
+      li.textContent = `… e mais ${lines.length - 15}. Lista completa: docker compose -p cheqmath-v2 logs api`;
       ul.append(li);
     }
     el.append(ul);
@@ -116,7 +118,10 @@ function activityOpts() {
   const model = activityModel();
   if (model === "ideal") return { activity: "ideal" };
   const o = { activity: model };
-  if (model === "dh_ext") o.ion_size = parseFloat($("dh-a").value) || 4.5;
+  if (model === "dh_ext") {
+    o.ion_size = parseFloat($("dh-a").value) || 4.5;
+    o.db_ion_sizes = $("dh-db").checked;
+  }
   const I = $("dh-I").value;
   if (I !== "") o.ionic_strength = parseFloat(I);
   return o;
@@ -130,25 +135,64 @@ function dec(x, n) {
   return x.toFixed(n).replace(".", ",").replace("-", "−");
 }
 
-function calcOpts() {
-  return { ...activityOpts(), exclude: [...excluded] };
+function solidMode() {
+  return document.querySelector("input[name=solid-mode]:checked")?.value || "S0";
 }
 
-// Os sólidos (S0) entram sempre na lista de tipos; a caixa "Solubilidade (S0)" funciona como
+// pH fixo: H⁺ deixa de ser incógnita (a_H⁺ = 10^−pH); os totais de H⁺/OH⁻ informados não entram
+// e o T_H⁺ necessário para manter o pH sai em implied_totals.
+function fixedPH() {
+  if (!$("ph-fix").checked) return null;
+  const v = parseFloat($("ph-fix-val").value);
+  if (!Number.isFinite(v)) throw new Error("Informe um valor numérico de pH fixo.");
+  return v;
+}
+
+function calcTotals() {
+  const t = totals();
+  if ($("ph-fix").checked) delete t[PROTON];
+  return t;
+}
+
+function fixedOpts() {
+  const ph = fixedPH();
+  return ph === null ? {} : { fixed_ph: ph };
+}
+
+function syncFixedPH() {
+  const on = $("ph-fix").checked;
+  $("ph-fix-val").disabled = !on;
+  $("ph-fix-hint").hidden = !on;
+  document.querySelector(".ph-fix").classList.toggle("on", on);
+  document.body.classList.toggle("ph-fixed", on);
+  $("btn-point").textContent = on ? "Calcular no pH fixo" : "Calcular nessa Condição";
+}
+
+function setupFixedPH() {
+  $("ph-fix").addEventListener("change", syncFixedPH);
+  $("ph-fix-val").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-point").click(); });
+  syncFixedPH();
+}
+
+function calcOpts() {
+  return { ...activityOpts(), exclude: [...excluded], solid_mode: solidMode() };
+}
+
+// Os sólidos (S0 e Ks) entram sempre na lista de tipos; a caixa "Sólidos (S0 / Ks)" funciona como
 // atalho que exclui/inclui todos os sólidos (eles aparecem em "espécies excluídas").
 function kinds() {
-  const ks = [...document.querySelectorAll("input[name=kind]:checked")].map((x) => x.value);
-  if (!ks.includes("S0")) ks.push("S0");
-  return ks;
+  const ks = [...document.querySelectorAll("input[name=kind]:checked")].map((x) => x.value)
+    .filter((k) => !SOLID_KINDS.includes(k));
+  return [...ks, ...SOLID_KINDS];
 }
 
 function solidCodes() {
-  return Object.entries(speciesInfo).filter(([, i]) => i.kind === "S0").map(([c]) => c);
+  return Object.entries(speciesInfo).filter(([, i]) => SOLID_KINDS.includes(i.kind)).map(([c]) => c);
 }
 
 function syncS0Box() {
   const box = document.querySelector('input[name=kind][value="S0"]');
-  const sc = solidCodes();
+  const sc = possibleSolids().map((x) => x.code);
   if (box && sc.length) box.checked = !sc.every((c) => excluded.has(c));
 }
 
@@ -211,36 +255,263 @@ function onCategoryChange(changed) {
 
 // ---------- componentes (lista suspensa filtrada) ----------
 
+// Busca: o texto digitado é comparado (sem acentos, sem maiúsculas, ignorando sinais de
+// carga e pontuação) ao nome e ao código; cada palavra digitada deve aparecer. Primeiro os
+// que começam pelo termo, depois os que o contêm. Setas ↑/↓ navegam, Enter/clique adiciona.
+let compItems = [];                       // [{value, text, key}]
+const combo = { list: [], active: -1 };
+
+function normKey(s) {
+  return String(s ?? "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(d))
+    .replace(/[₀₁₂₃₄₅₆₇₈₉]/g, (d) => "₀₁₂₃₄₅₆₇₈₉".indexOf(d))
+    .replace(/[⁺⁻]/g, "")
+    .toLowerCase();
+}
+const squash = (s) => s.replace(/[^a-z0-9]/g, "");
+
+// Sinônimos de busca (nomes em português, fórmulas usuais, abreviações). Chave: nome do
+// componente sem acentos/maiúsculas; elementos são reconhecidos pelo símbolo no início do nome.
+const ELEMENTS = {
+  H: "hidrogenio hydrogen proton", Li: "litio lithium", Be: "berilio beryllium", Na: "sodio sodium",
+  Mg: "magnesio magnesium", Al: "aluminio aluminum aluminium", K: "potassio potassium", Ca: "calcio calcium",
+  Sc: "escandio scandium", Ti: "titanio titanium", V: "vanadio vanadium", Cr: "cromo chromium",
+  Mn: "manganes manganese", Fe: "ferro iron", Co: "cobalto cobalt", Ni: "niquel nickel", Cu: "cobre copper",
+  Zn: "zinco zinc", Ga: "galio gallium", Rb: "rubidio rubidium", Sr: "estroncio strontium", Y: "itrio yttrium",
+  Zr: "zirconio zirconium", Pd: "paladio palladium", Ag: "prata silver", Cd: "cadmio cadmium",
+  In: "indio indium", Sn: "estanho tin", Sb: "antimonio antimony", Cs: "cesio cesium", Ba: "bario barium",
+  La: "lantanio lanthanum", Ce: "cerio cerium", Pr: "praseodimio praseodymium", Nd: "neodimio neodymium",
+  Sm: "samario samarium", Eu: "europio europium", Gd: "gadolinio gadolinium", Tb: "terbio terbium",
+  Dy: "disprosio dysprosium", Ho: "holmio holmium", Er: "erbio erbium", Tm: "tulio thulium",
+  Yb: "iterbio ytterbium", Lu: "lutecio lutetium", Hf: "hafnio hafnium", Au: "ouro gold",
+  Hg: "mercurio mercury", Tl: "talio thallium", Pb: "chumbo lead", Bi: "bismuto bismuth", Ra: "radio radium",
+  Th: "torio thorium", U: "uranio uranium", Np: "netunio neptunium", Pu: "plutonio plutonium",
+  Am: "americio americium", Cm: "curio curium", Bk: "berquelio berkelium", Cf: "californio californium",
+};
+const SYNONYMS = {
+  "acetate": "acetato acido acetico ac oac ch3coo", "ammonia": "amonia amonio nh3 nh4",
+  "aniline": "anilina", "alanine": "alanina ala", "arginine": "arginina arg", "asparagine": "asparagina asn",
+  "aspartate": "aspartato acido aspartico asp", "aminophenol (para)": "aminofenol",
+  "aso4(3-)": "arseniato arsenato arsenate", "h3aso3": "arsenito arsenite acido arsenioso",
+  "benzoic acid": "acido benzoico benzoato", "bipyridine - 2,2": "bipiridina bipy bpy",
+  "borate": "borato acido borico h3bo3", "bromide": "brometo br", "buam": "butilamina butylamine",
+  "butyrate(-)": "butirato acido butirico", "carbonate": "carbonato co3 hco3 bicarbonato co2",
+  "catechol(2-)": "catecol pirocatecol", "chloride": "cloreto cl", "chlorite": "clorito clo2",
+  "chromate": "cromato cro4 dicromato", "citrate": "citrato acido citrico cit",
+  "clo4(-)": "perclorato perchlorate", "cn(-)": "cianeto cyanide hcn", "cystein": "cisteina cys",
+  "diethylammonia": "dietilamina diethylamine", "dimethylammia": "dimetilamina dimethylamine",
+  "dtpa(5-)": "dtpa pentetato", "edta": "edta etilenodiaminotetraacetato y4", "egta(4-)": "egta",
+  "ethanolamine": "etanolamina monoetanolamina", "ethylammonia": "etilamina ethylamine",
+  "ethylenediamine": "etilenodiamina en", "fluoride": "fluoreto f hf", "formate": "formiato acido formico",
+  "fumarate": "fumarato acido fumarico", "glutamate": "glutamato acido glutamico glu",
+  "glutarate(2-)": "glutarato acido glutarico", "glycine": "glicina gly glicinato",
+  "glycolate": "glicolato acido glicolico", "glyphosate": "glifosato",
+  "glyphosate (minteq, glyphos(2-))": "glifosato", "guanidine": "guanidina", "h(+)": "proton hidrogenio acido",
+  "h4sio4": "silicato acido silicico silica sio2", "hedta(3-)": "hedta", "hemimelitate": "hemimelitato",
+  "hexylam": "hexilamina hexylamine", "hse(-)": "seleneto selenide h2se", "hseo3(-)": "selenito selenite",
+  "hydroquinone": "hidroquinona", "hydroxilammina": "hidroxilamina hydroxylamine nh2oh",
+  "hypochlorite": "hipoclorito clo ocl", "hystidine": "histidina his", "i(-)": "iodeto iodide",
+  "ibutyrate(-)": "isobutirato", "imidoacetate": "iminodiacetato ida", "iphthalate(2-)": "isoftalato",
+  "ipram": "isopropilamina", "isoleucine": "isoleucina ile", "ivalerate(-)": "isovalerato",
+  "lactate": "lactato acido latico", "leucine": "leucina leu", "lysine": "lisina lys",
+  "malate": "malato acido malico", "maleate": "maleato acido maleico", "malonate(2-)": "malonato acido malonico",
+  "methionine": "metionina met", "methylammonia": "metilamina methylamine", "methylorange": "alaranjado de metila metilorange",
+  "moo4(2-)": "molibdato molybdate", "n2 (aq)": "nitrogenio", "n3(-)": "azida azide",
+  "nicotine": "nicotina", "nitrate": "nitrato no3", "nitrite": "nitrito no2", "nitrophenol-p": "nitrofenol",
+  "nta(3-)": "nta nitrilotriacetato", "o2 (aq)": "oxigenio oxygen", "obr(-)": "hipobromito",
+  "ocn(-)": "cianato cyanate", "oxalate": "oxalato acido oxalico c2o4 ox", "phaco(-)": "fenilacetato",
+  "phenantroline - 1,10": "fenantrolina phen ortofenantrolina",
+  "phenolate": "fenol fenolato phenol", "phenylalanine": "fenilalanina phe", "phosphate": "fosfato po4 hpo4 h2po4 acido fosforico",
+  "phtalate": "ftalato biftalato phthalate", "piperazine": "piperazina", "piperidine": "piperidina",
+  "piridine": "piridina pyridine py", "proline": "prolina pro", "propionate(-)": "propionato acido propionico",
+  "pram": "propilamina", "pyrophosphate": "pirofosfato p2o7 difosfato", "s(0)": "enxofre sulfur",
+  "s2o3(2-)": "tiossulfato thiosulfate", "sal(2-)": "salicilato acido salicilico", "scn(-)": "tiocianato thiocyanate",
+  "seo4(2-)": "selenato selenate", "serine": "serina ser", "succinate(2-)": "succinato acido succinico",
+  "sulphate": "sulfato sulfate so4", "sulphide": "sulfeto sulfide h2s hs", "sulphite": "sulfito sulfite so3",
+  "tartarate": "tartarato acido tartarico", "threonine": "treonina thr", "triethanolamine": "trietanolamina tea",
+  "triethylammonia": "trietilamina", "trimeam": "trimetilamina", "tris": "tris trometamol tham",
+  "tryptophan": "triptofano trp", "tyrosine": "tirosina tyr", "valine": "valina val", "valerate(-)": "valerato",
+  "wo4(2-)": "tungstato tungstate", "water": "agua h2o", "uo2(2+)": "uranila uranyl", "vo(2+)": "vanadila vanadyl",
+  "2picol": "2-picolina 2-metilpiridina", "3picol": "3-picolina", "4picol": "4-picolina",
+  "mes(-)": "mes tampao", "mops(-)": "mops tampao", "hepes": "hepes tampao", "pfos(-)": "pfos perfluoro",
+  "sb(oh)2(+)": "antimonio", "sb(oh)5 (aq)": "antimonio", "ti(oh)3(+)": "titanio",
+};
+const ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6 };
+
+function searchSynonyms(name) {
+  const n = normKey(name).trim();
+  const extra = [SYNONYMS[n] || ""];
+  const t = String(name).trim();
+  // íon simples: "Cu (2+)", "Cd(II)", "K+", "H(+)"  → nome do elemento + "cu2", "cu 2"
+  const m = /^([A-Z][a-z]?)\s*(?:\(\s*([IV]+|\d*)\s*[+-]?\s*\)|(\d*)\+)$/.exec(t);
+  if (m && ELEMENTS[m[1]]) {
+    const raw = (m[2] ?? m[3] ?? "").toLowerCase();
+    const z = ROMAN[raw] ?? (raw === "" ? 1 : +raw);
+    extra.push(ELEMENTS[m[1]], `${m[1]}${z} ${m[1]} ${z}`.toLowerCase());
+  } else {
+    // oxo/hidroxo-cátions e dímeros: "UO2(2+)", "Sb(OH)2(+)", "Hg2(2+)" → só o nome do elemento
+    const o = /^([A-Z][a-z]?)(?:O\d?|\(OH\)|2).*\(/.exec(t);
+    if (o && ELEMENTS[o[1]]) extra.push(ELEMENTS[o[1]]);
+  }
+  return extra.join(" ");
+}
+
+
 async function loadComponents() {
   const params = selectedCategories().map((c) => `categories=${encodeURIComponent(c)}`).join("&");
   const items = (await api(`/api/components${params ? "?" + params : ""}`)).items;
-  const sel = $("comp");
-  sel.textContent = "";
-  const ph = document.createElement("option");
-  ph.value = "";
-  ph.textContent = "— escolha um componente —";
-  sel.append(ph);
-  const add = (value, text) => {
-    const o = document.createElement("option");
-    o.value = value;
-    o.textContent = text;
-    sel.append(o);
-  };
   items.forEach((c) => { names[c.code] = c.name; });
+  const out = [];
+  const add = (value, text) => out.push({ value, text, key: normKey(text + " " + value + " " + searchSynonyms(text)) });
   // H⁺ e OH⁻ sempre no início; demais componentes em ordem alfabética (vinda da API)
   const proton = items.find((c) => c.code === PROTON);
   if (proton) add(PROTON, proton.name);
   add(OH, "Hidroxila (OH⁻)");
   items.filter((c) => !c.is_solvent && c.code !== PROTON).forEach((c) => add(c.code, c.name));
+  compItems = out;
+  if (document.activeElement === $("comp-search")) renderCombo();
+}
+
+function filterComponents(query) {
+  // ordem: (1) nome/código começa pelo termo; (2) cada palavra no início de uma palavra
+  // do nome/sinônimos; (3) cada palavra em qualquer posição (ou termo sem espaços/pontuação)
+  const q = normKey(query).trim();
+  if (!q) return compItems.slice();
+  const words = q.split(/\s+/);
+  const esc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wordRx = words.map((w) => new RegExp("(^|[^a-z0-9])" + esc(w)));
+  const sq = squash(q);
+  const tiers = [[], [], []];
+  compItems.forEach((it) => {
+    const name = normKey(it.text), code = normKey(it.value);
+    if (name.startsWith(q) || code.startsWith(q)) tiers[0].push(it);
+    else if (wordRx.every((rx) => rx.test(it.key))) tiers[1].push(it);
+    else if (words.every((w) => it.key.includes(w)) || (sq.length > 1 && squash(it.key).includes(sq))) tiers[2].push(it);
+  });
+  return tiers.flat();
+}
+
+function markMatch(text, query) {
+  // destaca a primeira ocorrência do termo (comparação sem acentos, mesmo comprimento)
+  const frag = document.createDocumentFragment();
+  const q = normKey(query).trim();
+  const plain = String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const i = q && plain.length === String(text).length ? plain.indexOf(q) : -1;
+  if (i < 0) { frag.append(text); return frag; }
+  const b = document.createElement("mark");
+  b.textContent = text.slice(i, i + q.length);
+  frag.append(text.slice(0, i), b, text.slice(i + q.length));
+  return frag;
+}
+
+function addedCodes() {
+  return new Set([...document.querySelectorAll("#comp-list .row")].map((r) => r.dataset.code));
+}
+
+function renderCombo() {
+  const query = $("comp-search").value;
+  const ul = $("comp-options");
+  combo.list = filterComponents(query);
+  ul.textContent = "";
+  const used = addedCodes();
+  const MAX = 300;
+  combo.list.slice(0, MAX).forEach((it, i) => {
+    const li = document.createElement("li");
+    li.role = "option";
+    li.dataset.i = i;
+    if (used.has(it.value)) li.classList.add("used");
+    const name = document.createElement("span");
+    name.append(markMatch(it.text, query));
+    const code = document.createElement("span");
+    code.className = "code";
+    code.textContent = used.has(it.value) ? "✓ na lista" : it.value;
+    li.append(name, code);
+    li.addEventListener("mousedown", (e) => { e.preventDefault(); pickCombo(i); });
+    ul.append(li);
+  });
+  if (!combo.list.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "nenhum componente encontrado" +
+      (selectedCategories().length ? " nas categorias marcadas" : "");
+    ul.append(li);
+  } else if (combo.list.length > MAX) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = `… mais ${combo.list.length - MAX}; refine a busca`;
+    ul.append(li);
+  }
+  combo.active = combo.list.length && query.trim() ? 0 : -1;
+  highlightCombo();
+  openCombo(true);
+}
+
+function highlightCombo() {
+  const lis = $("comp-options").querySelectorAll("li[data-i]");
+  lis.forEach((li) => li.classList.toggle("active", +li.dataset.i === combo.active));
+  const cur = lis[combo.active];
+  if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+
+function openCombo(open) {
+  $("comp-options").hidden = !open;
+  $("comp-search").setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function pickCombo(i) {
+  const it = combo.list[i];
+  if (!it) return;
+  $("comp").value = it.value;
+  $("comp").dispatchEvent(new Event("change"));
+  addSelected();
+  $("comp-search").value = "";
+  renderCombo();
+}
+
+function setupCombo() {
+  const inp = $("comp-search");
+  inp.addEventListener("input", renderCombo);
+  inp.addEventListener("focus", renderCombo);
+  inp.addEventListener("blur", () => openCombo(false));
+  inp.addEventListener("keydown", (e) => {
+    const n = Math.min(combo.list.length, 300);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if ($("comp-options").hidden) return renderCombo();
+      combo.active = n ? (combo.active + 1) % n : -1; highlightCombo();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      combo.active = n ? (combo.active - 1 + n) % n : -1; highlightCombo();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (combo.active >= 0) pickCombo(combo.active);
+      else if (n === 1) pickCombo(0);
+    } else if (e.key === "Escape") {
+      if (inp.value) { inp.value = ""; renderCombo(); } else { openCombo(false); }
+    }
+  });
 }
 
 function addSelected() {
   const sel = $("comp");
-  const code = sel.value;
-  if (!code) return status("Escolha um componente na lista.", true);
+  let code = sel.value;
+  if (!code) {
+    // botão Adicionar com texto digitado: usa o primeiro resultado da busca
+    const hits = filterComponents($("comp-search").value);
+    if ($("comp-search").value.trim() && hits.length) code = hits[0].value;
+  }
+  if (!code) return status("Digite parte do nome ou do código e escolha um componente.", true);
+  sel.value = "";
   if (document.querySelector(`#comp-list .row[data-code="${code}"]`)) {
     return status("Este componente já está na lista de totais.", true);
   }
+  addRow(code, "", true);
+  $("comp-search").value = "";
+  refreshStructSelect(code);
+}
+
+function addRow(code, value, focus) {
   const row = document.createElement("div");
   row.className = "row";
   row.dataset.code = code;
@@ -250,18 +521,25 @@ function addSelected() {
   num.type = "number";
   num.step = "any";
   num.placeholder = "mol/L";
+  if (value !== "" && value !== null && value !== undefined) num.value = value;
   num.addEventListener("input", refreshRefSelect);
   const rm = document.createElement("button");
   rm.type = "button";
   rm.className = "rm";
   rm.textContent = "✕";
   rm.title = "remover";
-  rm.addEventListener("click", () => { row.remove(); refreshRefSelect(); });
+  rm.addEventListener("click", () => { row.remove(); refreshRefSelect(); onComponentsChanged(); });
   row.append(label, num, rm);
   $("comp-list").append(row);
-  num.focus();
-  sel.value = "";
+  if (focus) num.focus();
   refreshRefSelect();
+  onComponentsChanged();
+}
+
+function onComponentsChanged() {
+  buildSolidsBox();
+  updateEqLink();
+  refreshStructSelect();
 }
 
 function refreshRefSelect() {
@@ -290,11 +568,12 @@ function plotCurve() {
     { name: `${chemHTML(names[d.ref] || d.ref)} livre`, y: d.free },
     ...Object.entries(d.fractions).map(([code, y]) => ({ name: chemHTML(names[code] || code), y })),
   ];
+  syncLogLabels();
   const traces = series
     .filter((s) => s.y.some((v) => v > 1e-8))
-    .map((s) => ({ x: d.ph, y: s.y, mode: "lines", name: s.name }));
-  const yaxis = { title: "fração do total", type: log ? "log" : "linear" };
-  if (!log) yaxis.range = [0, 1.02];
+    .map((s) => ({ x: d.ph, y: log ? s.y.map((v) => (v > 0 ? Math.log10(v) : null)) : s.y, mode: "lines", name: s.name }));
+  const yaxis = { title: log ? "log α (fração do total)" : "fração do total α", type: "linear" };
+  if (log) yaxis.range = [-8, 0.2]; else yaxis.range = [0, 1.02];
   const xaxis = { title: "pH" };
   const x0 = parseFloat($("curve-xmin").value), x1 = parseFloat($("curve-xmax").value);
   if (Number.isFinite(x0) && Number.isFinite(x1)) {
@@ -303,15 +582,15 @@ function plotCurve() {
   }
   const y0 = parseFloat($("curve-ymin").value), y1 = parseFloat($("curve-ymax").value);
   if (Number.isFinite(y0) && Number.isFinite(y1)) {
-    if (y1 > y0 && (!log || y0 > 0)) yaxis.range = log ? [Math.log10(y0), Math.log10(y1)] : [y0, y1];
-    else return status("Intervalo de y inválido: y máx deve ser maior que y mín (e y mín > 0 no eixo log).", true);
+    if (y1 > y0) yaxis.range = [y0, y1];
+    else return status("Intervalo de y inválido: y máx deve ser maior que y mín.", true);
   }
   Plotly.newPlot("plot-dist", traces, {
     title: `Fração de ${chemHTML(names[d.ref] || d.ref)} por espécie`,
     xaxis,
     yaxis,
-    legend: { orientation: "h", y: -0.2 },   // legenda embaixo: a área do gráfico não é espremida
-    margin: { t: 40, b: 90 },
+    legend: { orientation: "h", y: -0.25 },   // legenda embaixo: a área do gráfico não é espremida
+    margin: { t: 40, b: 100 },
   }, { responsive: true });
 }
 
@@ -411,33 +690,66 @@ function plotComp() {
   const tot = items.reduce((a, b) => a + b.v, 0);
   items.sort((a, b) => b.v - a.v);
   const log = $("comp-log").checked;
-  Plotly.newPlot("plot-comp", [{
-    x: items.map((i) => i.label), y: items.map((i) => i.v), type: "bar",
+  const trace = {
+    x: items.map((i) => i.label), type: "bar",
     text: items.map((i) => `${(100 * i.v / tot).toFixed(1).replace(".", ",")} %`), textposition: "outside",
-    hovertemplate: "%{x}<br>%{y:.4g} mol/L<br>%{text}<extra></extra>",
-  }], {
+  };
+  const yaxis = { title: log ? `log(ν·c) (mol/L de ${names[j] || j})` : `ν·c (mol/L de ${names[j] || j})`, type: "linear" };
+  if (log) {
+    const b = logBars(items.map((i) => i.v), NaN);
+    Object.assign(trace, { y: b.y, base: b.base, customdata: b.lv,
+      hovertemplate: "%{x}<br>log(ν·c) = %{customdata:.3f}<br>%{text}<extra></extra>" });
+  } else {
+    Object.assign(trace, { y: items.map((i) => i.v), hovertemplate: "%{x}<br>%{y:.4g} mol/L<br>%{text}<extra></extra>" });
+    yaxis.exponentformat = "e";
+  }
+  Plotly.newPlot("plot-comp", [trace], {
     title: `Espécies de ${chemHTML(names[j] || j)} em solução (total dissolvido ${fmt(tot)} mol/L)`,
     xaxis: { tickangle: -45, automargin: true },
-    yaxis: { title: `ν·c (mol/L de ${names[j] || j})`, type: log ? "log" : "linear", exponentformat: "e" },
+    yaxis,
     margin: { t: 40, b: 120 },
   }, { responsive: true });
 }
 
+// Escala log: os gráficos mostram log10 do valor (eixo linear), não potências de 10.
+const LOG_FLOOR = -30;
+const log10s = (v) => (v > 0 ? Math.max(Math.log10(v), LOG_FLOOR) : null);
+
+function syncLogLabels() {
+  document.querySelectorAll(".ylab").forEach((e) => { e.textContent = $("bar-log").checked ? "log c" : "y"; });
+  document.querySelectorAll(".ylab-c").forEach((e) => { e.textContent = $("curve-log").checked ? "log α" : "α"; });
+}
+
+// barras em log: base abaixo do menor log, para as barras crescerem para cima
+function logBars(vals, lo) {
+  const lv = vals.map(log10s);
+  const finite = lv.filter((v) => v !== null);
+  const base = Number.isFinite(lo) ? lo : Math.floor(Math.min(...finite)) - 1;
+  return { y: lv.map((v) => (v === null ? 0 : v - base)), base, lv };
+}
+
 function plotBars() {
   if (!barData) return;
+  syncLogLabels();
   const log = $("bar-log").checked;
   const lo = parseFloat($("bar-min").value);
   const hi = parseFloat($("bar-max").value);
-  const yaxis = { title: "concentração (mol/L)", type: log ? "log" : "linear", exponentformat: "e" };
-  if (Number.isFinite(lo) && Number.isFinite(hi)) {
-    if (hi <= lo || (log && lo <= 0)) {
-      status("Intervalo inválido: y máx deve ser maior que y mín (e y mín > 0 no eixo log).", true);
-    } else {
-      // no eixo log, o Plotly usa log10 dos limites
-      yaxis.range = log ? [Math.log10(lo), Math.log10(hi)] : [lo, hi];
+  const trace = { x: barData.labels, type: "bar", name: "concentração" };
+  const yaxis = { title: log ? "log c (c em mol/L)" : "concentração (mol/L)", type: "linear" };
+  if (log) {
+    const b = logBars(barData.values, lo);
+    Object.assign(trace, { y: b.y, base: b.base, customdata: b.lv,
+      hovertemplate: "%{x}<br>log c = %{customdata:.3f}<extra></extra>" });
+    if (Number.isFinite(hi)) yaxis.range = [b.base, hi];
+  } else {
+    trace.y = barData.values;
+    yaxis.exponentformat = "e";
+    if (Number.isFinite(lo) && Number.isFinite(hi)) {
+      if (hi <= lo) status("Intervalo inválido: y máx deve ser maior que y mín.", true);
+      else yaxis.range = [lo, hi];
     }
   }
-  Plotly.newPlot("plot-bar", [{ x: barData.labels, y: barData.values, type: "bar", name: "concentração" }], {
+  Plotly.newPlot("plot-bar", [trace], {
     title: "Concentrações no equilíbrio",
     xaxis: { tickangle: -45, automargin: true },
     yaxis,
@@ -483,12 +795,12 @@ function renderAnalytic(r, tots) {
   renderSaturation(r);
 }
 
-// Sólidos possíveis (solubilidade intrínseca): IAP = a(espécie pouco solúvel)/S0, no equilíbrio
-// e na solução hipotética sem precipitação (antes de o sólido se formar).
+// Sólidos do sistema: SI = log(IAP/K). S0: IAP = a(espécie pouco solúvel)/S0; Ks: IAP = Π a_j^ν
+// (dissolução) comparado a Ks. Valores no equilíbrio e na solução hipotética sem precipitação.
 function renderSaturation(r) {
   const sbox = $("solids");
   sbox.textContent = "";
-  const sat = r.saturation || [];
+  const sat = (r.saturation || []).slice();
   if (!sat.length) {
     const p = document.createElement("p");
     p.className = "hint";
@@ -497,39 +809,41 @@ function renderSaturation(r) {
     return;
   }
   const L = (x) => (x === null || x === undefined ? "—" : dec(x, 3));
-  const P = (x) => (x === null || x === undefined ? "—" : fmt(10 ** x));
   const state = (x) => {
-    if (x.log_IAP === null) return "—";
-    if (x.m > 1e-15) return "saturado (precipitado)";
-    if (x.log_IAP > 0.005) return "supersaturado";
-    return x.log_IAP > -0.005 ? "saturado" : "subsaturado";
+    if (x.SI === null || x.SI === undefined) return "—";
+    if (x.m > 1e-15) return "precipitado";
+    if (x.SI > 0.005) return "supersat.";
+    return x.SI > -0.005 ? "saturado" : "subsat.";
   };
-  // uma coluna por sólido (costumam ser poucos), uma linha por grandeza
-  const t = table(["", ...sat.map((x) => chem(`${x.name.replace(/\s*\(s\)\s*$/i, "")}(s)`))], [
-    ["espécie pouco solúvel", ...sat.map((x) => chem(x.target))],
-    ["log a(espécie)", ...sat.map((x) => L(x.log_a_target))],
-    ["log S₀", ...sat.map((x) => L(x.log_S0))],
-    ["IAP = a/S₀", ...sat.map((x) => P(x.log_IAP))],
-    ["log IAP", ...sat.map((x) => L(x.log_IAP))],
-    ["IAP sem precipitação", ...sat.map((x) => P(x.log_IAP_noprec))],
-    ["m (mol/L)", ...sat.map((x) => fmt(x.m))],
-    ["estado", ...sat.map(state)],
-  ]);
+  const key = (x) => (x.m > 1e-15 ? 1e6 : 0) + (x.SI ?? -1e6);
+  sat.sort((a, b) => key(b) - key(a));
+  const solidName = (x) => (/\(s\)\s*$/i.test(x.name) || x.kind === "Ks" ? x.name : `${x.name}(s)`);
+  const nameCell = (x) => ({ html: `${chemHTML(solidName(x))} <span class="tag">${x.kind === "S0" ? "S₀" : "Ks"}</span>` +
+    (x.target ? `<br><span class="hint">alvo: ${chemHTML(x.target)}</span>` : "") });
+  const t = table(["sólido", "log K", "log IAP", "SI", "SI sem precip.", "m (mol/L)", "estado"], sat.map((x) => [
+    nameCell(x), L(x.log_K), L(x.log_value), L(x.SI), L(x.SI_noprec), fmt(x.m), state(x),
+  ]));
   t.classList.add("sat-table");
+  [...t.tBodies[0].rows].forEach((tr, i) => {
+    const si = sat[i].SI;
+    if (si !== null && si !== undefined) tr.cells[3].className = si > 0.005 ? "si-pos" : (si > -0.005 ? "si-zero" : "");
+  });
   const h = document.createElement("h3");
   h.textContent = "Sólidos possíveis";
   sbox.append(h, t);
   const p = document.createElement("p");
   p.className = "hint";
-  p.innerHTML = "Solubilidade intrínseca: IAP = a(espécie pouco solúvel)/S<sub>0</sub>. " +
-    "IAP &lt; 1: subsaturado; IAP = 1: saturado (sólido presente); IAP &gt; 1: supersaturado. " +
-    "“IAP sem precipitação”: a mesma solução calculada sem nenhum sólido.";
+  p.innerHTML = "SI = log(IAP/K). S<sub>0</sub>: log K = log S<sub>0</sub> e IAP = a(espécie pouco solúvel, “alvo”). " +
+    "K<sub>s</sub>: log K = log K<sub>s</sub> (dissolução) e IAP = Π a<sub>j</sub><sup>ν</sup> (água: a = 1). " +
+    "SI &lt; 0: subsaturado; SI = 0: saturado (sólido presente); SI &gt; 0: supersaturado. " +
+    "“SI sem precipitação”: a mesma solução calculada sem nenhum sólido.";
   sbox.append(p);
 }
 
 // Abre a página de matrizes de entrada com a condição atual (mesmo corpo do cálculo do ponto).
 function openMatrices() {
-  const body = { totals: totals(), kinds: kinds(), ...calcOpts() };
+  let body;
+  try { body = { totals: calcTotals(), kinds: kinds(), ...calcOpts(), ...fixedOpts() }; } catch (e) { return status(e.message, true); }
   try { localStorage.setItem("cheqmath.matrices", JSON.stringify(body)); } catch (err) { /* sem storage */ }
   // aba com nome fixo: reaproveitada (e recarregada com a condição atual) em vez de abrir outra
   const w = window.open("matrizes.html", "cheqmath-matrizes");
@@ -594,14 +908,24 @@ function toggleGraphs() {
 }
 
 async function runPoint() {
-  const body = { totals: totals(), kinds: kinds(), ...calcOpts() };
+  const body = { totals: calcTotals(), kinds: kinds(), ...calcOpts(), ...fixedOpts() };
   status("calculando…");
   const r = await api("/api/speciate", body);
   Object.assign(names, r.names);
   const out = $("point-result");
   out.textContent = "";
   const lbl = MODEL_LABEL[r.activity_model];
-  $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L`;
+  if (body.fixed_ph !== undefined) {
+    const tH = r.implied_totals?.[PROTON];
+    $("summary").textContent = `pH = ${dec(body.fixed_ph, 2)} (fixo)   ·   ` +
+      (Number.isFinite(tH) ? `T(H⁺) necessário = ${fmt(tH)} mol/L   ·   ` : "") +
+      `I = ${fmt(r.ionic_strength)} mol/L`;
+    $("summary").title = "T_H⁺: prótons a adicionar (positivo, ácido) ou retirar (negativo, base) para manter o pH, " +
+      "contados em relação às formas dos componentes (balanço de prótons).";
+  } else {
+    $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L`;
+    $("summary").title = "";
+  }
   const h = document.createElement("p");
   h.className = "hint";
   h.textContent = (lbl ? `${lbl} (${r.I_iterations} it. em I)` : "γ = 1 (sem correção de atividade)") +
@@ -640,6 +964,18 @@ async function runPoint() {
     td.textContent = r.message;
   }
   out.append(tbl);
+  // clique numa linha: estrutura do componente livre ou da espécie (se houver SMILES)
+  const shown = entries.filter((e) => !e.solid);
+  [...tbl.tBodies[0].rows].forEach((tr) => {
+    const e = shown[tr.sectionRowIndex - (r.converged ? 0 : 1)];
+    if (!e) return;
+    const key = e.free ? `C:${e.code}` : `S:${e.code}`;
+    if (structSmiles(key)[0]) {
+      tr.classList.add("has-struct");
+      tr.title = "clique para ver a estrutura";
+      tr.addEventListener("click", () => { refreshStructSelect(key); $("struct-view").scrollIntoView({ block: "nearest", behavior: "smooth" }); });
+    }
+  });
   renderAnalytic(r, body.totals);
   renderCombos(r, body.totals);
   barData = { labels: entries.map((e) => chemHTML(labelOf(e))), values: entries.map((e) => e.c) };
@@ -653,7 +989,8 @@ async function runPoint() {
 async function runMC() {
   status("Monte Carlo…");
   const r = await api("/api/mc", {
-    totals: totals(),
+    ...fixedOpts(),
+    totals: calcTotals(),
     kinds: kinds(),
     sd: parseFloat($("mc-sd").value),
     n: 300,
@@ -687,7 +1024,7 @@ async function showVersion() {
   } catch (e) {
     back = "indisponível";
     banner("error", "API fora do ar: os cálculos não funcionarão.", [],
-      "rode 'docker compose -p especiacao logs api --tail 40' para ver o motivo; " +
+      "rode 'docker compose -p cheqmath-v2 logs api --tail 40' para ver o motivo; " +
       "se for erro na planilha, corrija-a e reconstrua a imagem (atualizar_docker.bat, opção [1])");
   }
   const tag = $("version");
@@ -696,7 +1033,7 @@ async function showVersion() {
 }
 
 // ---- janela "Equilíbrios considerados" ------------------------------------------------
-const KIND_TXT = { ABB: "ácido-base", complex: "complexo", S0: "sólido (S0)" };
+const KIND_TXT = { ABB: "ácido-base", complex: "complexo", S0: "sólido (S0)", Ks: "sólido (Ks)" };
 
 function currentComponents() {
   const set = new Set([PROTON]);
@@ -715,7 +1052,7 @@ function candidateGroups() {
   const groups = new Map();
   Object.entries(nuOf).forEach(([code, nu]) => {
     const info = speciesInfo[code];
-    if (!info || !ks.has(info.kind)) return;
+    if (!info || !ks.has(info.kind) || SOLID_KINDS.includes(info.kind)) return;
     const cs = nu.map(([c]) => c).filter((c) => c !== WATER);
     if (!cs.every((c) => comps.has(c))) return;
     let key = cs.filter((c) => c !== PROTON).sort();
@@ -733,6 +1070,386 @@ function updateEqLink() {
   const n = [...excluded].filter((c) => possible.has(c)).length;
   $("eq-link").textContent = n ? `Equilíbrios considerados: ${n} espécie(s) excluída(s)` : "Equilíbrios considerados: todos";
   syncS0Box();
+}
+
+// ---- caixa "Sólidos considerados" ---------------------------------------------------------
+// Sólidos cujos componentes (sem a água) estão todos no sistema. Para cada estequiometria (sem
+// água) com S0 e Ks, só a forma escolhida em "precipitação por" entra; a outra aparece apagada.
+function solidKey(code) {
+  return (nuOf[code] || []).filter(([j]) => j !== WATER).map(([j, n]) => `${j}:${n}`).sort().join("|");
+}
+
+function possibleSolids() {
+  const comps = currentComponents();
+  const out = [];
+  Object.entries(speciesInfo).forEach(([code, info]) => {
+    if (!SOLID_KINDS.includes(info.kind)) return;
+    const cs = (nuOf[code] || []).map(([c]) => c).filter((c) => c !== WATER);
+    if (!cs.length || !cs.every((c) => comps.has(c))) return;
+    if (info.kind === "S0" && (excluded.has(info.cap_of) || !(info.cap_of in speciesInfo))) {
+      out.push({ code, info, inactive: "espécie alvo excluída" });
+      return;
+    }
+    out.push({ code, info, inactive: null });
+  });
+  const mode = solidMode();
+  const other = mode === "S0" ? "Ks" : "S0";
+  const withMode = new Set(out.filter((x) => x.info.kind === mode).map((x) => solidKey(x.code)));
+  out.forEach((x) => {
+    if (!x.inactive && x.info.kind === other && withMode.has(solidKey(x.code))) {
+      x.inactive = `substituído pelo ${mode === "S0" ? "S₀" : "Ks"}`;
+    }
+  });
+  out.sort((a, b) => a.info.name.localeCompare(b.info.name));
+  return out;
+}
+
+function buildSolidsBox() {
+  const list = $("solids-list");
+  if (!list) return;
+  list.textContent = "";
+  const sols = possibleSolids();
+  const active = sols.filter((x) => !x.inactive);
+  const on = active.filter((x) => !excluded.has(x.code)).length;
+  $("solids-count").textContent = sols.length ? `(${on} de ${active.length})` : "";
+  if (!sols.length) {
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = currentComponents().size > 1 ? "Nenhum sólido na base para estes componentes."
+      : "Adicione componentes para ver os sólidos possíveis.";
+    list.append(p);
+    return;
+  }
+  sols.forEach(({ code, info, inactive }) => {
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !excluded.has(code) && !inactive;
+    cb.disabled = !!inactive;
+    const nm = document.createElement("span");
+    nm.innerHTML = ` ${chemHTML(info.name)}`;
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = info.kind === "S0" ? "S₀" : "Ks";
+    const small = document.createElement("span");
+    small.className = "hint";
+    const lk = info.kind === "S0" ? `log S₀ = ${dec(info.log_beta, 2)}` : `log Ks = ${dec(-info.log_beta, 2)}`;
+    small.textContent = ` ${lk}${info.ref ? ` (${info.ref})` : ""}${inactive ? ` — ${inactive}` : ""}`;
+    lab.append(cb, nm, tag, small);
+    if (inactive) lab.classList.add("off");
+    cb.addEventListener("change", () => {
+      if (cb.checked) excluded.delete(code); else excluded.add(code);
+      buildSolidsBox();
+      syncS0Box();
+    });
+    list.append(lab);
+  });
+}
+
+function setupSolidsBox() {
+  document.querySelectorAll("input[name=solid-mode]").forEach((r) => r.addEventListener("change", buildSolidsBox));
+  $("solids-all").addEventListener("click", () => {
+    possibleSolids().forEach((x) => excluded.delete(x.code));
+    buildSolidsBox(); syncS0Box();
+  });
+  $("solids-none").addEventListener("click", () => {
+    possibleSolids().forEach((x) => excluded.add(x.code));
+    buildSolidsBox(); syncS0Box();
+  });
+}
+
+// ---- estrutura 2D (RDKit no servidor, SVG) ------------------------------------------------------
+// Mostra o componente escolhido em "Estrutura 2D" (lista: componentes da condição e o da lista
+// suspensa). Zoom pela roda do mouse e pelos botões (sobre o viewBox), arrastar move o desenho.
+const struct = { base: null, vb: null, drawer: null, code: null };
+
+// opções: "C:código" (componente) e "S:código" (espécie com SMILES do sistema atual)
+function structChoices() {
+  const comps = [];
+  const add = (code) => { if (code && code !== OH && code !== WATER && !comps.includes(code)) comps.push(code); };
+  add($("comp").value);
+  document.querySelectorAll("#comp-list .row").forEach((r) => add(r.dataset.code));
+  const sp = candidateGroups().flatMap(([, codes]) => codes).filter((c) => speciesInfo[c]?.smiles);
+  sp.sort((a, b) => speciesInfo[a].name.localeCompare(speciesInfo[b].name));
+  return { comps, sp };
+}
+
+function structSmiles(key) {
+  if (!key) return [null, null];
+  const [t, code] = [key.slice(0, 1), key.slice(2)];
+  if (t === "C") return [smilesOf[code], names[code] || code];
+  const i = speciesInfo[code];
+  return [i?.smiles, i?.name || code];
+}
+
+function refreshStructSelect(prefer) {
+  const sel = $("struct-sel");
+  let cur = prefer || sel.value;
+  if (cur && !cur.includes(":")) cur = `C:${cur}`;
+  sel.textContent = "";
+  const { comps, sp } = structChoices();
+  if (!comps.length) {
+    const o = document.createElement("option");
+    o.value = ""; o.textContent = "— nenhum componente —";
+    sel.append(o);
+  }
+  const group = (label, items) => {
+    if (!items.length) return;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    items.forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; g.append(o); });
+    sel.append(g);
+  };
+  group("componentes", comps.map((c) => [`C:${c}`, (names[c] || c) + (smilesOf[c] ? "" : " (sem SMILES)")]));
+  group("espécies (com SMILES)", sp.map((c) => [`S:${c}`, speciesInfo[c].name]));
+  if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  drawStructure(sel.value);
+}
+
+function setViewBox(vb) {
+  struct.vb = vb;
+  $("struct-svg").setAttribute("viewBox", vb.join(" "));
+}
+
+function drawStructure(key) {
+  const [smi, label] = structSmiles(key);
+  const code = key;
+  const svg = $("struct-svg");
+  const msg = $("struct-msg");
+  svg.textContent = "";
+  svg.removeAttribute("viewBox");
+  svg.removeAttribute("style");
+  struct.base = null;
+  struct.code = code || null;
+  $("struct-smiles").textContent = "";
+  if (!code) { msg.textContent = "Escolha um componente."; msg.hidden = false; return; }
+  if (!smi) { msg.textContent = `${label}: sem SMILES na planilha (coluna SMILES).`; msg.hidden = false; return; }
+  $("struct-smiles").textContent = `SMILES: ${smi}`;
+  msg.textContent = "desenhando…"; msg.hidden = false;
+  const token = (struct.token = (struct.token || 0) + 1);
+  fetch(`/api/depict?smiles=${encodeURIComponent(smi)}&w=400&h=300`)
+    .then(async (r) => {
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      return r.text();
+    })
+    .then((txt) => {
+      if (token !== struct.token) return;                  // outra estrutura já foi pedida
+      const doc = new DOMParser().parseFromString(txt, "image/svg+xml");
+      const src = doc.documentElement;
+      const vb = (src.getAttribute("viewBox") || "0 0 400 300").split(/[ ,]+/).map(Number);
+      svg.textContent = "";
+      [...src.childNodes].forEach((n) => svg.appendChild(document.importNode(n, true)));
+      svg.style.width = "100%"; svg.style.height = "100%";
+      struct.base = vb;
+      setViewBox(vb.slice());
+      msg.hidden = true;
+    })
+    .catch((e) => {
+      if (token !== struct.token) return;
+      msg.textContent = `não foi possível desenhar ${smi}: ${e.message}`; msg.hidden = false;
+    });
+}
+
+function zoomStructure(f, cx, cy) {
+  if (!struct.vb) return;
+  const [x, y, w, h] = struct.vb;
+  const px = cx ?? x + w / 2, py = cy ?? y + h / 2;
+  const nw = Math.min(Math.max(w / f, struct.base[2] / 20), struct.base[2] * 6);
+  const k = nw / w;
+  setViewBox([px - (px - x) * k, py - (py - y) * k, w * k, h * k]);
+}
+
+function svgPoint(ev) {
+  const svg = $("struct-svg");
+  const r = svg.getBoundingClientRect();
+  const [x, y, w, h] = struct.vb;
+  const s = Math.max(w / r.width, h / r.height);              // preserveAspectRatio meet
+  const ox = x - (r.width * s - w) / 2, oy = y - (r.height * s - h) / 2;
+  return [ox + (ev.clientX - r.left) * s, oy + (ev.clientY - r.top) * s, s];
+}
+
+function setupStructure() {
+  $("struct-sel").addEventListener("change", (e) => drawStructure(e.target.value));
+  $("comp").addEventListener("change", () => { if ($("comp").value) refreshStructSelect($("comp").value); });
+  $("struct-in").addEventListener("click", () => zoomStructure(1.25));
+  $("struct-out").addEventListener("click", () => zoomStructure(0.8));
+  $("struct-fit").addEventListener("click", () => { if (struct.base) setViewBox(struct.base.slice()); });
+  $("struct-svgdl").addEventListener("click", () => {
+    const svg = $("struct-svg");
+    if (!struct.base) return;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("viewBox", struct.base.join(" "));
+    clone.setAttribute("width", Math.round(struct.base[2] * 3));
+    clone.setAttribute("height", Math.round(struct.base[3] * 3));
+    clone.removeAttribute("style");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" }));
+    a.download = `${String(structSmiles(struct.code)[1] || "estrutura").replace(/[^A-Za-z0-9._ -]+/g, "_")}.svg`;
+    a.click();
+  });
+  const view = $("struct-view");
+  view.addEventListener("wheel", (ev) => {
+    if (!struct.vb) return;
+    ev.preventDefault();
+    const [px, py] = svgPoint(ev);
+    zoomStructure(ev.deltaY < 0 ? 1.15 : 1 / 1.15, px, py);
+  }, { passive: false });
+  view.addEventListener("dblclick", () => { if (struct.base) setViewBox(struct.base.slice()); });
+  let drag = null;
+  view.addEventListener("pointerdown", (ev) => {
+    if (!struct.vb) return;
+    drag = { x: ev.clientX, y: ev.clientY, vb: struct.vb.slice(), s: svgPoint(ev)[2] };
+    view.setPointerCapture(ev.pointerId);
+    view.classList.add("drag");
+  });
+  view.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    const [x, y, w, h] = drag.vb;
+    setViewBox([x - (ev.clientX - drag.x) * drag.s, y - (ev.clientY - drag.y) * drag.s, w, h]);
+  });
+  const end = () => { drag = null; view.classList.remove("drag"); };
+  view.addEventListener("pointerup", end);
+  view.addEventListener("pointercancel", end);
+  // clicar num componente da lista de totais mostra a estrutura
+  $("comp-list").addEventListener("click", (ev) => {
+    const row = ev.target.closest(".row");
+    if (row && !ev.target.closest("button") && row.dataset.code !== OH) refreshStructSelect(row.dataset.code);
+  });
+}
+
+// ---- salvar / importar condições -------------------------------------------------------------
+const COND_FORMAT = "cheqmath-condicoes";
+
+function collectConditions() {
+  const comps = [];
+  document.querySelectorAll("#comp-list .row").forEach((row) => {
+    const v = row.querySelector("input[type=number]").value;
+    comps.push({ code: row.dataset.code, name: row.dataset.code === OH ? "Hidroxila (OH⁻)" : (names[row.dataset.code] || row.dataset.code),
+      total: v === "" ? null : parseFloat(v) });
+  });
+  const val = (id) => $(id).value;
+  const chk = (id) => $(id).checked;
+  return {
+    format: COND_FORMAT, format_version: 1, app_version: FRONT_VERSION,
+    saved_at: new Date().toISOString(),
+    categories: selectedCategories(),
+    components: comps,
+    activity: { model: activityModel(), ion_size: val("dh-a"), ionic_strength: val("dh-I"), db_ion_sizes: chk("dh-db") },
+    kinds: [...document.querySelectorAll("input[name=kind]")].filter((x) => x.checked).map((x) => x.value),
+    solid_mode: solidMode(),
+    fixed_ph: { on: chk("ph-fix"), value: val("ph-fix-val") },
+    // só as exclusões que valem para os componentes atuais (espécies dissolvidas e sólidos possíveis)
+    excluded: (() => {
+      const rel = new Set([...candidateGroups().flatMap(([, codes]) => codes), ...possibleSolids().map((x) => x.code)]);
+      return [...excluded].filter((c) => rel.has(c)).map((c) => ({ code: c, name: speciesInfo[c]?.name || c }));
+    })(),
+    curve: { ph_min: val("ph-min"), ph_max: val("ph-max"), ph_points: val("ph-points"), ref: val("ref"),
+      log: chk("curve-log"), xmin: val("curve-xmin"), xmax: val("curve-xmax"), ymin: val("curve-ymin"), ymax: val("curve-ymax") },
+    bar: { log: chk("bar-log"), min: val("bar-min"), max: val("bar-max") },
+    comp_dist: { comp: val("comp-dist"), log: chk("comp-log") },
+    mc_sd: val("mc-sd"),
+  };
+}
+
+function saveConditions() {
+  const data = collectConditions();
+  if (!data.components.length) return status("Nada a salvar: adicione componentes.", true);
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const fname = `cheqmath_condicoes_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
+  a.download = fname;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  status(`condições salvas em ${fname} (pasta de downloads).`);
+}
+
+async function applyConditions(data) {
+  if (!data || data.format !== COND_FORMAT) throw new Error("arquivo não é de condições do ChEqMath (formato desconhecido)");
+  const warn = [];
+  // categorias
+  const cats = new Set(data.categories || []);
+  document.querySelectorAll("#cat-box input[type=checkbox]").forEach((b) => {
+    b.checked = cats.size ? cats.has(b.value) : b.value === ALL;
+  });
+  if (![...document.querySelectorAll("#cat-box input[type=checkbox]")].some((b) => b.checked)) {
+    document.querySelector(`#cat-box input[value="${ALL}"]`).checked = true;
+  }
+  updateCategorySummary();
+  await loadComponents();
+  // componentes e totais
+  $("comp-list").textContent = "";
+  (data.components || []).forEach((c) => {
+    if (c.code !== OH && !(c.code in names)) { warn.push(`componente ${c.name} (${c.code}) não existe na base atual`); return; }
+    addRow(c.code, c.total ?? "", false);
+  });
+  // atividade
+  const a = data.activity || {};
+  if (a.model) $("act-model").value = a.model;
+  $("act-model").dispatchEvent(new Event("change"));
+  if (a.ion_size !== undefined) $("dh-a").value = a.ion_size;
+  if (a.ionic_strength !== undefined) $("dh-I").value = a.ionic_strength;
+  if (a.db_ion_sizes !== undefined) $("dh-db").checked = !!a.db_ion_sizes;
+  // tipos e modo dos sólidos
+  if (Array.isArray(data.kinds)) {
+    document.querySelectorAll("input[name=kind]").forEach((x) => { x.checked = data.kinds.includes(x.value); });
+  }
+  if (data.fixed_ph) {
+    $("ph-fix").checked = !!data.fixed_ph.on;
+    if (data.fixed_ph.value !== undefined && data.fixed_ph.value !== "") $("ph-fix-val").value = data.fixed_ph.value;
+  } else {
+    $("ph-fix").checked = false;
+  }
+  syncFixedPH();
+  const mode = data.solid_mode === "Ks" ? "Ks" : "S0";
+  document.querySelector(`input[name=solid-mode][value="${mode}"]`).checked = true;
+  // exclusões
+  excluded.clear();
+  (data.excluded || []).forEach((e) => {
+    const code = typeof e === "string" ? e : e.code;
+    if (code in speciesInfo) excluded.add(code);
+    else warn.push(`espécie excluída ${e.name || code} não existe na base atual`);
+  });
+  // gráficos e Monte Carlo
+  const setv = (id, v) => { if (v !== undefined && v !== null) $(id).value = v; };
+  const setc = (id, v) => { if (v !== undefined) $(id).checked = !!v; };
+  const cv = data.curve || {};
+  setv("ph-min", cv.ph_min); setv("ph-max", cv.ph_max); setv("ph-points", cv.ph_points);
+  setc("curve-log", cv.log); setv("curve-xmin", cv.xmin); setv("curve-xmax", cv.xmax);
+  setv("curve-ymin", cv.ymin); setv("curve-ymax", cv.ymax);
+  if (cv.ref && [...$("ref").options].some((o) => o.value === cv.ref)) $("ref").value = cv.ref;
+  const bv = data.bar || {};
+  setc("bar-log", bv.log); setv("bar-min", bv.min); setv("bar-max", bv.max);
+  setc("comp-log", (data.comp_dist || {}).log);
+  setv("mc-sd", data.mc_sd);
+  buildSolidsBox();
+  updateEqLink();
+  try { localStorage.setItem("cheqmath.exclude", JSON.stringify({ list: [...excluded], t: Date.now() })); } catch (e) { /* sem storage */ }
+  return warn;
+}
+
+function setupConditions() {
+  $("cond-save").addEventListener("click", saveConditions);
+  $("cond-load").addEventListener("click", () => { $("cond-file").value = ""; $("cond-file").click(); });
+  $("cond-file").addEventListener("change", async (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const warn = await applyConditions(data);
+      warn.forEach((w) => console.warn(`[ChEqMath] importar condições: ${w}`));
+      const cd = (data.comp_dist || {}).comp;
+      if (Object.keys(totals()).length) {
+        await runPoint();
+        if (cd && [...$("comp-dist").options].some((o) => o.value === cd)) { $("comp-dist").value = cd; plotComp(); }
+      }
+      status(`condições importadas de ${f.name}` + (warn.length ? ` — ${warn.length} aviso(s): ${warn.join("; ")}` : " e recalculadas."),
+        warn.length > 0);
+    } catch (e) {
+      status(`não foi possível importar ${f.name}: ${e.message}`, true);
+    }
+  });
 }
 
 function buildEqDialog() {
@@ -765,7 +1482,8 @@ function buildEqDialog() {
       lab.append(cb, nm);
       const small = document.createElement("span");
       small.className = "hint";
-      small.textContent = ` ${KIND_TXT[info.kind] || info.kind}, log K = ${dec(info.log_beta, 2)}`;
+      small.textContent = ` ${KIND_TXT[info.kind] || info.kind}, log K = ${dec(info.log_beta, 2)}` +
+        (info.ref ? ` (${info.ref})` : "") + (info.minteq ? " · MINTEQ" : "");
       lab.append(small);
       fs.append(lab);
       cb.addEventListener("change", () => {
@@ -800,6 +1518,7 @@ function setupEqDialog() {
     dlg.showModal();
   });
   $("eq-close").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", buildSolidsBox);
   $("eq-all").addEventListener("click", () => {
     excluded.clear();
     buildEqDialog();
@@ -826,6 +1545,7 @@ window.addEventListener("storage", (e) => {
   excluded.clear();
   list.forEach((c) => excluded.add(c));
   updateEqLink();
+  buildSolidsBox();
   status("seleção de espécies alterada na página de matrizes — clique em Calcular nessa Condição.");
 });
 
@@ -837,29 +1557,41 @@ async function init() {
   document.querySelector('input[name=kind][value="S0"]').addEventListener("change", (e) => {
     solidCodes().forEach((c) => (e.target.checked ? excluded.delete(c) : excluded.add(c)));
     updateEqLink();
+    buildSolidsBox();
   });
+  setupSolidsBox();
+  setupConditions();
+  setupStructure();
   $("comp-dist").addEventListener("change", plotComp);
   $("comp-log").addEventListener("change", plotComp);
   await showVersion();
   checkImport();
   if (OPENED_AS_FILE) {
-    status("Esta pagina precisa ser aberta pelo Docker: http://localhost:8090 (nao pelo arquivo index.html).", true);
+    status("Esta pagina precisa ser aberta pelo Docker: http://localhost:8091 (nao pelo arquivo index.html).", true);
     return;
   }
   try {
     // nomes de todos os componentes (para tabelas de resultado, mesmo fora do filtro atual)
-    (await api("/api/components")).items.forEach((c) => { names[c.code] = c.name; });
+    (await api("/api/components")).items.forEach((c) => {
+      names[c.code] = c.name;
+      if (c.smiles_form || c.smiles) smilesOf[c.code] = c.smiles_form || c.smiles;   // forma do componente (carga z)
+    });
     (await api("/api/species")).items.forEach((s) => {
       nuOf[s.code] = s.nu;
-      speciesInfo[s.code] = { name: s.name, kind: s.kind, log_beta: s.log_beta, cap_of: s.cap_of };
+      speciesInfo[s.code] = { name: s.name, kind: s.kind, log_beta: s.log_beta, cap_of: s.cap_of,
+        ref: s.ref, minteq: s.minteq, smiles: s.smiles };
     });
     buildCategoryBox((await api("/api/categories")).items);
     updateCategorySummary();
     await loadComponents();
+    refreshStructSelect();
     $("btn-add").addEventListener("click", addSelected);
+    setupCombo();
+    setupFixedPH();
     $("act-model").addEventListener("change", () => {
       const m = activityModel();
       $("dh-a").disabled = m !== "dh_ext";
+      $("dh-db").disabled = m !== "dh_ext";
       $("dh-I").disabled = m === "ideal";
     });
     $("btn-graphs").addEventListener("click", toggleGraphs);

@@ -7,6 +7,13 @@ Modelo
 Sólidos (espécies S0)
     Limite de solubilidade da espécie aquosa alvo: c_alvo = So, com So = 10**log_beta_S0.
     Se a espécie aquosa supera So, o excesso precipita (m_s ≥ 0).
+Sólidos (espécies Ks, v2)
+    Produto de solubilidade: log_beta = log K_f = −log Ks (formação do sólido a partir dos componentes).
+    Saturação: SI = log IAP − log Ks = Σ_j ν_sj log a_j + log K_f (água: a = 1). Precipita quando SI > 0;
+    com sólido presente, SI = 0 e m_s ≥ 0. As duas formas (S0 e Ks) são equivalentes quando
+    log Ks = log S0 − log β(espécie alvo); diferem só na origem dos dados.
+    Conjunto ativo: entra um sólido por vez (o mais supersaturado), como no MINTEQ, para que
+    polimorfos (calcita/aragonita) não fiquem ativos juntos (jacobiano singular).
 
 Convenções
     - nu_ij: unidades do componente j na espécie i (negativo quando a espécie "consome" j).
@@ -39,6 +46,7 @@ import numpy as np
 
 LN10 = math.log(10.0)
 SOLVENT = "0001"  # água
+SOLID_KINDS = ("S0", "Ks")
 PROTON = "0002"   # H+: referência do pH
 SCALE_FLOOR = 1e-6  # piso para normalizar resíduos de balanço (mol L⁻¹)
 # Debye–Hückel, água a 25 °C (Truesdell & Jones, 1974; Helgeson, 1969)
@@ -81,7 +89,7 @@ def effective_log_beta(s) -> float:
 class Species:
     code: str
     name: str
-    kind: str                     # 'ABB' | 'complex' | 'S0'
+    kind: str                     # 'ABB' | 'complex' | 'S0' | 'Ks'
     log_beta: float               # a_i = 10**log_beta · Π a_j**nu_ij
     nu: tuple                     # ((codigo_componente, nu), ...)
     cap_of: Optional[str] = None  # S0: código da espécie aquosa limitada pela solubilidade
@@ -183,8 +191,30 @@ def select_species(species, allowed, kinds=None, codes=None):
             continue
         if s.components() <= allowed:
             out.append(s)
-    aq_codes = {s.code for s in out if s.kind != "S0"}
+    aq_codes = {s.code for s in out if s.kind not in SOLID_KINDS}
     return [s for s in out if s.kind != "S0" or s.cap_of in aq_codes]
+
+
+def solid_key(s) -> tuple:
+    """Estequiometria do sólido sem a água (pareia S0 e Ks do mesmo sólido; hidratos juntos)."""
+    return tuple(sorted((j, float(v)) for j, v in s.nu if j != SOLVENT))
+
+
+def apply_solid_mode(species, mode: str = "S0"):
+    """Escolhe a representação dos sólidos que têm as duas formas na seleção.
+
+    mode='S0' (padrão): sólido com S0 usa S0; os Ks de mesma estequiometria saem.
+    mode='Ks': sólido com Ks usa Ks; o S0 de mesma estequiometria sai.
+    Sólidos com uma só forma ficam como estão."""
+    if mode not in ("S0", "Ks"):
+        raise ValueError(f"modo de sólidos desconhecido: {mode!r}")
+    other = "Ks" if mode == "S0" else "S0"
+    keys = {solid_key(s) for s in species if s.kind == mode}
+    return [s for s in species if not (s.kind == other and solid_key(s) in keys)]
+
+
+class _Singular(Exception):
+    """Jacobiano singular (sólidos ativos linearmente dependentes)."""
 
 
 def _maxabs(a: np.ndarray) -> float:
@@ -193,6 +223,25 @@ def _maxabs(a: np.ndarray) -> float:
 
 def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
           activity: Optional[ActivityModel] = None, I_tol=1e-10, max_I_iter=100) -> Result:
+    """Resolve o equilíbrio (ver _solve_once). Se o Newton parar num ponto que não é solução
+    (resíduo alto), tenta de novo a partir de outros chutes de pH (2, 7 e 12)."""
+    kw = dict(tol=tol, maxit=maxit, max_outer=max_outer, activity=activity, I_tol=I_tol, max_I_iter=max_I_iter)
+    r = _solve_once(species, totals, fixed, **kw)
+    if r.converged or PROTON in (fixed or {}):
+        return r
+    for ph0 in (2.0, 7.0, 12.0):
+        try:
+            r2 = _solve_once(species, totals, fixed, h_guess=10.0 ** -ph0, **kw)
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
+            continue
+        if r2.converged:
+            return r2
+    return r
+
+
+def _solve_once(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
+                activity: Optional[ActivityModel] = None, I_tol=1e-10, max_I_iter=100,
+                h_guess: Optional[float] = None) -> Result:
     """Resolve o equilíbrio para os totais dados.
 
     totals  : {código: T_j} em mol L⁻¹ (H+ pode ser negativo).
@@ -205,11 +254,11 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
     if any(v <= 0 for v in fixed.values()):
         raise ValueError("valores fixos (atividades) devem ser > 0")
 
-    aq = [s for s in species if s.kind != "S0"]
-    caps = [s for s in species if s.kind == "S0"]
+    aq = [s for s in species if s.kind not in SOLID_KINDS]
+    caps = [s for s in species if s.kind in SOLID_KINDS]
     aq_idx = {s.code: i for i, s in enumerate(aq)}
     for c in caps:
-        if c.cap_of not in aq_idx:
+        if c.kind == "S0" and c.cap_of not in aq_idx:
             raise ValueError(f"S0 {c.code} aponta para espécie aquosa ausente ({c.cap_of})")
 
     comps = sorted({j for s in species for j in s.components()} | set(totals) | set(fixed))
@@ -237,11 +286,17 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
         for j, nu in s.nu:
             if j in cidx:
                 Nc[k, cidx[j]] = nu
-    tgt = np.array([aq_idx[c.cap_of] for c in caps], dtype=int)
-    lnSo = np.array([c.log_beta * LN10 for c in caps], dtype=float)
+    is_s0 = np.array([c.kind == "S0" for c in caps], dtype=bool)
+    tgt = np.array([aq_idx[c.cap_of] if c.kind == "S0" else 0 for c in caps], dtype=int)
+    # S0: ln So; Ks: ln K_f (formação do sólido, convertida para a_água = 1 se water_ref)
+    lnSo = np.array([(c.log_beta if c.kind == "S0" else effective_log_beta(c)) * LN10 for c in caps],
+                    dtype=float)
+    # linha do jacobiano da condição de saturação: S0 → ν da espécie alvo; Ks → ν do sólido
+    Gq = np.array([Nq[tgt[k]] if is_s0[k] else Nc[k] for k in range(len(caps))]).reshape(len(caps), len(comps))
 
     # --- atividade: cargas e tamanhos iônicos -------------------------------------
     lnB0, lnfix0, lnSo0 = lnB.copy(), lnfix.copy(), lnSo.copy()
+    fc_now = np.zeros(len(comps))
     use_act = activity.active
     if use_act:
         missing = [j for j in comps if j not in activity.charges]
@@ -259,13 +314,23 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
 
     def apply_gamma(I):
         """Atualiza ln β, ln[C]_fixo e ln So para γ(I); devolve (lnfc, lnfq)."""
-        nonlocal lnB, lnfix, lnSo
+        nonlocal lnB, lnfix, lnSo, fc_now
         fc = activity.log10_gamma(zc, ac, I) * LN10
         fq = activity.log10_gamma(zq, aq_size, I) * LN10
         lnB = lnB0 + Nq @ fc - fq
         lnfix = lnfix0 - fc[fidx] if fidx.size else lnfix0
-        lnSo = lnSo0 - fq[tgt] if tgt.size else lnSo0
+        lnSo = np.where(is_s0, lnSo0 - fq[tgt], lnSo0) if tgt.size else lnSo0
+        fc_now = fc
         return fc, fq
+
+    def saturation(lnx, lnc):
+        """Condição de saturação de todos os sólidos (0 = saturado; > 0 supersaturado), em ln.
+        S0: ln c_alvo − ln So(γ); Ks: Σ ν (ln x + ln γ) + ln K_f."""
+        if not len(caps):
+            return np.zeros(0)
+        g_s0 = (lnc[tgt] if len(aq) else np.zeros(len(caps))) - lnSo
+        g_ks = Nc @ (lnx + fc_now) + lnSo
+        return np.where(is_s0, g_s0, g_ks)
 
     def ionic_strength(x, c):
         return 0.5 * (float(np.sum(x * zc * zc)) + float(np.sum(c * zq * zq)))
@@ -279,6 +344,11 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
     state: dict = {}
 
     def evaluate(u, m, act):
+        # passos de teste do Newton podem estourar exp(); o line search os rejeita (resíduo inf/NaN)
+        with np.errstate(over="ignore", invalid="ignore"):
+            return _evaluate(u, m, act)
+
+    def _evaluate(u, m, act):
         lnx = lnx_full(u)
         lnc = lnB + Nq @ lnx
         c = np.exp(lnc)
@@ -291,13 +361,17 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
             A = np.array(act, dtype=int)
             F = F + (Nc[A].T @ m)[uidx]
             mag = mag + (np.abs(Nc[A]).T @ np.abs(m))[uidx]
-            G = lnc[tgt[A]] - lnSo[A]
+            G = saturation(lnx, lnc)[A]
         else:
             G = np.zeros(0)
         state["mag"] = mag
         return F, G, c, x, lnc
 
     def scaled(F, G):
+        with np.errstate(over="ignore", invalid="ignore"):
+            return _scaled(F, G)
+
+    def _scaled(F, G):
         parts = []
         if F.size:
             parts.append(F / np.maximum(scale, state.get("mag", scale)))
@@ -314,7 +388,7 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
         if na:
             A = np.array(act, dtype=int)
             J[:nu_, nu_:] = Nc[A][:, uidx].T
-            J[nu_:, :nu_] = Nq[tgt[A]][:, uidx]
+            J[nu_:, :nu_] = Gq[A][:, uidx]
         return J
 
     def newton(u, m, act):
@@ -328,7 +402,10 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
             if res < tol:
                 return u, m, res, it
             J = jacobian(c, x, act)
-            dw = -np.linalg.solve(J, np.concatenate([F, G]))
+            try:
+                dw = -np.linalg.solve(J, np.concatenate([F, G]))
+            except np.linalg.LinAlgError:
+                raise _Singular()
             du, dm = dw[: len(unk)], dw[len(unk):]
             lam = 1.0
             if du.size:
@@ -347,28 +424,65 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
         return u, m, res, maxit
 
     def active_set(u, m, act):
+        """Conjunto ativo: retira sólidos com m < 0 (o mais negativo por vez) e acrescenta um
+        sólido por vez, o mais supersaturado. Um sólido que torna o jacobiano singular (regra das
+        fases: dependente dos já ativos) é bloqueado nesta resolução."""
         its = 0
-        for _ in range(max_outer):
+        blocked: set = set()
+        for _ in range(max_outer + 2 * len(caps)):
             flags["ok"] = True
-            u, m, _, its = newton(u, m, act)
-            new_act, new_m = [], []
-            for k, mv in zip(act, m):
-                if mv >= -1e-15:
-                    new_act.append(k)
-                    new_m.append(mv)
-            changed = len(new_act) != len(act)
-            act, m = new_act, np.array(new_m, dtype=float)
-            lnc_now = lnB + Nq @ lnx_full(u)
-            for k in range(len(caps)):
-                if k not in act and lnc_now[tgt[k]] > lnSo[k] + 1e-9:
-                    act.append(k)
-                    m = np.append(m, 0.0)
-                    changed = True
-            if not changed:
+            try:
+                u_new, m_new, _, its = newton(u, m, act)
+            except _Singular:
+                if not act:
+                    raise RuntimeError("jacobiano singular (sistema sem solução única)")
+                k_bad = act[-1]
+                blocked.add(k_bad)
+                act, m = act[:-1], m[:-1]
+                continue
+            u, m = u_new, m_new
+            if m.size and float(np.min(m)) < -1e-15:
+                drop = int(np.argmin(m))
+                act = act[:drop] + act[drop + 1:]
+                m = np.delete(m, drop)
+                continue
+            lnx = lnx_full(u)
+            g = saturation(lnx, lnB + Nq @ lnx)
+            cand = [(g[k], k) for k in range(len(caps)) if k not in act and k not in blocked and g[k] > 1e-9]
+            if not cand:
                 break
+            act = act + [max(cand)[1]]
+            m = np.append(m, 0.0)
         else:
             raise RuntimeError("conjunto de sólidos ativos não estabilizou")
         return u, m, act, its
+
+    def _prescale(u):
+        """Chute inicial coerente: baixa ln[C_j] enquanto as espécies que contêm j somam muito mais
+        que T_j (evita estouro com espécies polinucleares, ex.: Cu3(OH)4 em pH alto)."""
+        u = u.copy()
+        absN = np.abs(Nq)
+        for _ in range(60):
+            lnx = lnx_full(u)
+            lnc = lnB + Nq @ lnx
+            changed = False
+            for k, j in enumerate(unk):
+                if j == PROTON or Tu[k] <= 0:
+                    continue
+                cj = cidx[j]
+                rows = absN[:, cj] > 0
+                terms = [lnx[cj]]
+                if rows.any():
+                    terms += list(np.log(absN[rows, cj]) + lnc[rows])
+                lnS = float(np.logaddexp.reduce(np.array(terms)))
+                excess = lnS - math.log(Tu[k])
+                if excess > math.log(10.0):
+                    nmax = float(absN[rows, cj].max()) if rows.any() else 1.0
+                    u[k] -= min(excess / max(nmax, 1.0), 30.0)
+                    changed = True
+            if not changed:
+                break
+        return u
 
     # Conjunto ativo de sólidos: começa vazio; adiciona S0 supersaturados e
     # remove os que ficam com m < 0. Com Debye–Hückel, laço externo em I.
@@ -376,6 +490,14 @@ def solve(species, totals, fixed=None, tol=1e-11, maxit=200, max_outer=30,
     flags = {"ok": True}
     m = np.zeros(0)
     u = np.log(np.maximum(np.abs(Tu), SCALE_FLOOR)) if Tu.size else np.zeros(0)
+    if PROTON in unk:
+        # chute para H+: T_H < 0 (excesso de base) → [H+] ≈ Kw/|T_H|; T_H ≥ 0 → [H+] ≈ max(T_H, 1e-7)
+        kH = unk.index(PROTON)
+        tH = float(Tu[kH])
+        u[kH] = math.log(1e-14 / max(-tH, 1e-7)) if tH < 0 else math.log(max(tH, 1e-7))
+        if h_guess is not None:
+            u[kH] = math.log(h_guess)
+    u = _prescale(u)
     I = 0.0
     I_its = 0
     if use_act and activity.ionic_strength is not None:
@@ -466,8 +588,8 @@ def ph_curve(species, totals, ph_values, ref=None, activity: Optional[ActivityMo
     if not totals:
         raise ValueError("informe ao menos um total")
     ref = ref or next(iter(totals))
-    aq_codes = [s.code for s in species if s.kind != "S0"]
-    cap_codes = [s.code for s in species if s.kind == "S0"]
+    aq_codes = [s.code for s in species if s.kind not in SOLID_KINDS]
+    cap_codes = [s.code for s in species if s.kind in SOLID_KINDS]
     out = {
         "ph": [float(p) for p in ph_values],
         "ref": ref,

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ChEqMath · matrizes de entrada</title>
-  <link rel="stylesheet" href="style.css?v=1.0.0">
+  <link rel="stylesheet" href="style.css?v=2.0.0">
   <style>
     main.mat { display: block !important; padding: 16px; max-width: 1400px; margin: 0 auto; }
     .mat .panel { margin-bottom: 16px; overflow-x: auto; }
@@ -35,7 +35,8 @@
       <h2>Formulação</h2>
       <p class="eq">ln c<sub>i</sub> = ln β<sub>i,ef</sub> + Σ<sub>j</sub> ν<sub>ij</sub> ln [C<sub>j</sub>] &nbsp;&nbsp;(+ correções de γ, se houver modelo de atividade)</p>
       <p class="eq">T<sub>j</sub> = [C<sub>j</sub>] + Σ<sub>i</sub> ν<sub>ij</sub> c<sub>i</sub> + Σ<sub>s</sub> ν<sub>sj</sub> m<sub>s</sub></p>
-      <p class="eq">sólido s ativo: a<sub>alvo(s)</sub> = S<sub>0,s</sub> &nbsp;&nbsp;⇔&nbsp;&nbsp; IAP<sub>s</sub> = a<sub>alvo(s)</sub> / S<sub>0,s</sub> = 1</p>
+      <p class="eq">sólido S<sub>0</sub> ativo: a<sub>alvo(s)</sub> = S<sub>0,s</sub> &nbsp;&nbsp;⇔&nbsp;&nbsp; IAP<sub>s</sub> = a<sub>alvo(s)</sub> / S<sub>0,s</sub> = 1</p>
+      <p class="eq">sólido K<sub>s</sub> ativo: Σ<sub>j</sub> ν<sub>sj</sub> log a<sub>j</sub> = log K<sub>s</sub> &nbsp;&nbsp;(SI = log IAP − log K<sub>s</sub> = 0; água: a = 1)</p>
       <p class="hint">A água é componente com a = 1 (não é incógnita); sua coluna mostra ν<sub>água</sub>, usado só na conversão
         log β<sub>ef</sub> = log β − ν<sub>água</sub>·log(1/55,6) das constantes referidas a 55,6 mol/L.</p>
     </section>
@@ -68,7 +69,7 @@
       <div id="mat-ex"></div>
     </section>
   </main>
-  <script src="chem.js?v=1.0.0"></script>
-  <script src="matrizes.js?v=1.0.0"></script>
+  <script src="chem.js?v=2.0.0"></script>
+  <script src="matrizes.js?v=2.0.0"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-name: especiacao
+name: cheqmath-v2
 
 services:
   api:
@@ -14,7 +14,7 @@ services:
   web:
     build: ./frontend
     ports:
-      - "8090:80"               # 8080 costuma estar ocupada por outros projetos
+      - "8091:80"               # v1 usa a 8090; a v2 usa a 8091
     depends_on:
       - api
     restart: unless-stopped

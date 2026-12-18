@@ -61,7 +61,7 @@ def test_acetic_acid_not_duplicated(built):
 
 def test_pka_sheet_not_used(built):
     # A aba pKa é apenas de apoio: nenhuma espécie é gerada a partir dela.
-    assert all(s["source"] == "planilha:Species" for s in built.species)
+    assert all(s["source"] in ("planilha:Species", "planilha:Species MINTEQ") for s in built.species)
 
 
 def test_all_stoich_codes_exist(built):
@@ -115,7 +115,7 @@ def test_charge_from_charge_column(tmp_path):
     ws = next(w for w in wb.worksheets if w.title.lower().startswith("components"))
     col = _component_columns([c.value for c in ws[1]])
     assert col["charge"] is not None
-    qcol = {"0019": "2+", "0038": "+", "0003": "0", "0030": "+", "0044": "-", "0029": "2+",
+    qcol = {"0019": "2+", "0038": "+", "0003": "0", "0030": "+", "0044": "0", "0029": "2+",
             "0002": "+", "0001": "0"}
     for row in ws.iter_rows(min_row=2):
         code = row[col["code"]].value
@@ -129,7 +129,7 @@ def test_charge_from_charge_column(tmp_path):
     assert z["0038"] == -1     # glicina: +1 − 2 pKa
     assert z["0003"] == -1     # acetato: 0 − 1
     assert z["0030"] == 0      # etanolamina: +1 − 1
-    assert z["0044"] == -1     # fluoreto: sem pKa → z = q_max
+    assert z["0044"] == -1     # fluoreto: HF (aq) da base MINTEQ → 0 − 1
     assert z["0029"] == -4     # EDTA: +2 − 6
     assert z[PROTON] == 1 and z[SOLVENT] == 0
 
@@ -137,9 +137,13 @@ def test_charge_from_charge_column(tmp_path):
 def test_component_columns_by_header():
     from app.importer import _component_columns
     new = ["Components", "Maximum Electrical Charge", "SMILES", "code", "category 1", "category 2", "category 3"]
-    assert _component_columns(new) == {"name": 0, "charge": 1, "code": 3, "cats": [4, 5, 6]}
+    none = {"size": None, "minteq": None, "smiles": None, "smiles_form": None}
+    assert _component_columns(new) == {"name": 0, "charge": 1, "code": 3, "cats": [4, 5, 6], **{**none, "smiles": 2}}
     old = ["Components", "SMILES", "code", "category 1", "category 2", "category 3"]
-    assert _component_columns(old) == {"name": 0, "charge": None, "code": 2, "cats": [3, 4, 5]}
+    assert _component_columns(old) == {"name": 0, "charge": None, "code": 2, "cats": [3, 4, 5], **{**none, "smiles": 1}}
+    v2 = new + ["å (Å)", "b (Truesdell–Jones)", "MM (g/mol)", "MINTEQ ID"]
+    assert _component_columns(v2) == {"name": 0, "charge": 1, "code": 3, "cats": [4, 5, 6],
+                                      "size": 7, "minteq": 10, "smiles": 2, "smiles_form": None}
 
 
 @pytest.mark.parametrize("txt, kind", [("ABB", "ABB"), ("abb", "ABB"), ("complex", "complex"),
@@ -171,7 +175,7 @@ def test_main_missing_sheet_lists_sheets(tmp_path):
     import openpyxl
     from app.importer import main
     wb = openpyxl.load_workbook(XLSX)
-    ws = next(w for w in wb.worksheets if w.title.lower().startswith("species"))
+    ws = next(w for w in wb.worksheets if w.title.lower() == "species")
     ws.title = "Especies"
     path = tmp_path / "plan.xlsx"
     wb.save(path)
@@ -253,3 +257,16 @@ def test_s0_linked_by_stoichiometry_with_s_suffix(tmp_path):
         if s["kind"] == "S0":
             tgt = next(a for a in b.species if a["code"] == s["cap_of"])
             assert dict(tgt["nu"]) == dict(s["nu"]) and tgt["kind"] != "S0"
+
+
+def test_smiles_imported(built):
+    c = {x["code"]: x for x in built.components}
+    assert c["0038"]["smiles"] == "NCC(=O)O"      # glicina
+    assert c["0017"]["smiles"] == "[Ca+2]"
+    assert c["0038"]["smiles_form"] == "NCC(=O)[O-]"   # glicinato (z = −1)
+
+
+def test_species_smiles_imported(built):
+    sp = {s["name"]: s for s in built.species}
+    assert sp["ammonium"]["smiles"] == "[NH4+]"
+    assert sp["H2PO4(-)"]["smiles"] == "O=P([O-])(O)O"

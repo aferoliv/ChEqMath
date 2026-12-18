@@ -40,12 +40,12 @@ def list_components(conn: sqlite3.Connection, categories: list[str] | None = Non
     """
     if not categories:
         rows = conn.execute(
-            "SELECT code, name, is_solvent, charge_max, charge FROM components ORDER BY name COLLATE NOCASE"
+            "SELECT code, name, is_solvent, charge_max, charge, smiles, smiles_form FROM components ORDER BY name COLLATE NOCASE"
         ).fetchall()
     else:
         marks = ",".join("?" for _ in categories)
         rows = conn.execute(
-            f"SELECT DISTINCT c.code, c.name, c.is_solvent, c.charge_max, c.charge FROM components c "
+            f"SELECT DISTINCT c.code, c.name, c.is_solvent, c.charge_max, c.charge, c.smiles, c.smiles_form FROM components c "
             f"JOIN component_categories cc ON cc.comp_code = c.code "
             f"WHERE cc.category IN ({marks}) ORDER BY c.name COLLATE NOCASE",
             categories,
@@ -56,7 +56,8 @@ def list_components(conn: sqlite3.Connection, categories: list[str] | None = Non
 def load_species(conn: sqlite3.Connection) -> list[Species]:
     stoich: dict[str, list] = {}
     for r in conn.execute("SELECT species_code, comp_code, nu FROM stoich"):
-        stoich.setdefault(r["species_code"], []).append((r["comp_code"], r["nu"]))
+        nu = float(r["nu"])
+        stoich.setdefault(r["species_code"], []).append((r["comp_code"], int(nu) if nu.is_integer() else nu))
     out = []
     for r in conn.execute("SELECT code, name, kind, log_beta, cap_of, water_ref FROM species ORDER BY code"):
         out.append(
@@ -88,6 +89,32 @@ def component_charges() -> dict:
     conn = connect()
     try:
         rows = conn.execute("SELECT code, charge FROM components WHERE charge IS NOT NULL").fetchall()
-        return {r["code"]: int(r["charge"]) for r in rows}
+        return {r["code"]: (int(r["charge"]) if float(r["charge"]).is_integer() else float(r["charge"]))
+                for r in rows}
+    finally:
+        conn.close()
+
+
+@lru_cache(maxsize=1)
+def db_ion_sizes() -> dict:
+    """{código de componente ou espécie: å (Å)} da base (só valores > 0)."""
+    conn = connect()
+    try:
+        out = {r["code"]: float(r["ion_size"]) for r in
+               conn.execute("SELECT code, ion_size FROM components WHERE ion_size > 0")}
+        out.update({r["code"]: float(r["ion_size"]) for r in
+                    conn.execute("SELECT code, ion_size FROM species WHERE ion_size > 0")})
+        return out
+    finally:
+        conn.close()
+
+
+@lru_cache(maxsize=1)
+def species_meta() -> dict:
+    """{código da espécie: {ion_size, delta_h, ref_logk, minteq_id, source, log_beta_raw}} (informativo)."""
+    conn = connect()
+    try:
+        return {r["code"]: dict(r) for r in conn.execute(
+            "SELECT code, ion_size, delta_h, ref_logk, minteq_id, source, log_beta_raw, smiles FROM species")}
     finally:
         conn.close()
