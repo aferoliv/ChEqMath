@@ -26,7 +26,7 @@ frontend/                 HTML/JS + Plotly; nginx faz proxy de /api/
 
 ```bash
 docker compose up --build
-# abra http://localhost:8091
+# abra http://localhost:8092
 ```
 
 ## Desenvolvimento local
@@ -122,6 +122,16 @@ uvicorn app.main:app --reload --port 8000
 - **Regenerar as abas MINTEQ**: `python tools/minteq/build_sheet.py ENTRADA.xlsx SAIDA.xlsx "Material e Teoria/bases de dados terceiros"`
   e depois recalcular no Excel ou no LibreOffice (as fórmulas da aba Species precisam de valores em
   cache: `soffice --headless --convert-to xlsx`).
+
+## v3 (em desenvolvimento, 3.0.0-dev) — temperatura, gases, alta força iônica
+
+Branch `v3`, projeto Docker `cheqmath-v3`, porta 8092 (v1: 8090; v2: 8091). Escopo:
+
+- **Temperatura**: K(T) por van 't Hoff com ΔrH° da base (expressões analíticas da aba
+  `T analítica MINTEQ` quando houver); Kw(T); A(T) e B(T) de Debye–Hückel a partir de ε_r(T) e ρ(T) da água.
+- **Gases / sistema aberto**: aba `Gases MINTEQ`; pressão parcial fixa (ex.: CO₂ atmosférico) e
+  sistema fechado com fase gasosa (volume de gás informado).
+- **Alta força iônica**: modelo de Pitzer e/ou SIT para I > 0,5 mol kg⁻¹.
 
 ## Correções aplicadas à planilha (ver `import_log`)
 

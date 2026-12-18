@@ -1,4 +1,4 @@
-const FRONT_VERSION = "2.0.0"; // mesma versão de APP_VERSION em backend/app/main.py
+const FRONT_VERSION = "3.0.0-dev"; // mesma versão de APP_VERSION em backend/app/main.py
 const $ = (id) => document.getElementById(id);
 const OPENED_AS_FILE = location.protocol === "file:";
 const ALL = "__all__";
@@ -18,7 +18,7 @@ function status(msg, isError = false) {
   el.className = isError ? "error" : "";
 }
 
-const API_DOWN = "A API não está respondendo (o container da API não subiu ou caiu). Veja o motivo com: docker compose -p cheqmath-v2 logs api --tail 40";
+const API_DOWN = "A API não está respondendo (o container da API não subiu ou caiu). Veja o motivo com: docker compose -p cheqmath-v3 logs api --tail 40";
 
 // Faixa de aviso no topo da página (erros da planilha, API fora do ar).
 function banner(level, title, lines = [], hint = "") {
@@ -42,7 +42,7 @@ function banner(level, title, lines = [], hint = "") {
     });
     if (lines.length > 15) {
       const li = document.createElement("li");
-      li.textContent = `… e mais ${lines.length - 15}. Lista completa: docker compose -p cheqmath-v2 logs api`;
+      li.textContent = `… e mais ${lines.length - 15}. Lista completa: docker compose -p cheqmath-v3 logs api`;
       ul.append(li);
     }
     el.append(ul);
@@ -1024,7 +1024,7 @@ async function showVersion() {
   } catch (e) {
     back = "indisponível";
     banner("error", "API fora do ar: os cálculos não funcionarão.", [],
-      "rode 'docker compose -p cheqmath-v2 logs api --tail 40' para ver o motivo; " +
+      "rode 'docker compose -p cheqmath-v3 logs api --tail 40' para ver o motivo; " +
       "se for erro na planilha, corrija-a e reconstrua a imagem (atualizar_docker.bat, opção [1])");
   }
   const tag = $("version");
@@ -1567,7 +1567,7 @@ async function init() {
   await showVersion();
   checkImport();
   if (OPENED_AS_FILE) {
-    status("Esta pagina precisa ser aberta pelo Docker: http://localhost:8091 (nao pelo arquivo index.html).", true);
+    status("Esta pagina precisa ser aberta pelo Docker: http://localhost:8092 (nao pelo arquivo index.html).", true);
     return;
   }
   try {
