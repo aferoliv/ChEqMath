@@ -106,12 +106,17 @@ function renderComps() {
   $("mat-comps").replaceChildren(t);
 }
 
+// temperatura da condição (°C; 25 quando a API não informa)
+function tC() {
+  return data.temperature?.t_C ?? 25;
+}
+
 function renderNq() {
   const comps = data.components;
   const t = document.createElement("table");
   header(t, [[""], ["espécie", "row-h"], ["tipo"], ["z"],
     ...comps.map((c, k) => [c.name, k === 0 ? "sep" : ""]),
-    ["log β (planilha)", "sep"], ["log β_ef"]]);
+    [tC() === 25 ? "log β (planilha)" : `log β (${String(tC()).replace(".", ",")} °C)`, "sep"], ["log β_ef"]]);
   const tb = t.createTBody();
   allBox(t.tHead.rows[0].cells[0], data.species.map((s) => s.code), () => { renderNq(); renderNc(); });
   data.species.forEach((s) => {
@@ -178,7 +183,9 @@ function updateStatus() {
   const model = { ideal: "γ = 1", dh_ext: "Debye-Huckel Extendida", davies: "Davies" }[data.activity_model] || data.activity_model;
   $("mat-status").textContent = `${data.components.length} componentes · ${nOn} de ${data.species.length} espécies dissolvidas · ` +
     `${sOn} de ${data.solids.length} sólido(s) no cálculo · tipos: ${data.kinds.map((k) => KIND[k] || k).join(", ")} · ` +
-    `atividade: ${model}. A seleção vale na página principal ao clicar em Calcular.`;
+    `atividade: ${model} · ${String(tC()).replace(".", ",")} °C` +
+    ((data.temperature?.no_dh || []).length ? ` (${data.temperature.no_dh.length} espécie(s) sem ΔrH° ficam com log K de 25 °C)` : "") +
+    `. A seleção vale na página principal ao clicar em Calcular.`;
 }
 
 function csv(kind) {

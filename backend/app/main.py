@@ -12,9 +12,9 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import engine
+from . import engine, thermo
 from .db import (all_species, component_charges, connect, db_ion_sizes, db_path, list_categories,
-                 list_components, species_meta)
+                 list_components, species_meta, species_thermo)
 from .importer import import_status_path
 from .engine import DAVIES_B, DH_ION_SIZE, PROTON, SOLID_KINDS, SOLVENT, ActivityModel
 
@@ -35,6 +35,7 @@ class ActivityOptions(BaseModel):
     davies_b: float = Field(DAVIES_B, ge=0, le=1)      # termo linear de Davies (0,3; 0,2 em 1938)
     db_ion_sizes: bool = True                           # usa å da base (componentes/espécies) quando houver
     solid_mode: Literal["S0", "Ks"] = "S0"              # sólido com as duas formas: S0 (padrão) ou Ks
+    temperature: float = Field(25.0, ge=thermo.T_MIN_C, le=thermo.T_MAX_C)  # °C (v3)
 
 
 class SpeciateRequest(ActivityOptions):
@@ -75,7 +76,7 @@ def _totals(raw: dict[str, float]) -> dict[str, float]:
 
 
 def _select(totals: dict[str, float], kinds: list[str], codes: list[str] | None = None,
-            exclude: list[str] | None = None, solid_mode: str = "S0"):
+            exclude: list[str] | None = None, solid_mode: str = "S0", temperature: float = 25.0):
     """Espécies do cálculo. `exclude`: espécies que o usuário retirou (c_i = 0). Um S0 cuja
     espécie aquosa alvo foi excluída também sai, pois não há mais o que limitar.
     `solid_mode`: sólido com S0 e Ks na base usa a forma escolhida (a outra sai)."""
@@ -85,13 +86,41 @@ def _select(totals: dict[str, float], kinds: list[str], codes: list[str] | None 
     if exclude:
         ex = set(exclude)
         sp = [s for s in sp if s.code not in ex and (s.cap_of is None or s.cap_of not in ex)]
-    return sp
+    sp, missing = thermo.at_temperature(sp, temperature, species_thermo())
+    return _SpList(sp, missing)
+
+
+class _SpList(list):
+    """Lista de espécies (log β já na temperatura do cálculo) e as que ficaram sem correção."""
+    def __init__(self, items, missing=()):
+        super().__init__(items)
+        self.missing = list(missing)
+
+
+def _temperature_info(req, sp) -> dict:
+    """Bloco 'temperature' das respostas e aviso das espécies sem ΔrH°."""
+    t = req.temperature
+    info = {"t_C": t}
+    if abs(t - 25.0) > 1e-9:
+        A, B = thermo.dh_parameters(t, engine.DH_A, engine.DH_B)
+        info.update({"pKw": thermo.pkw(t), "A": A, "B": B, "rho_water": thermo.water_density(t),
+                     "no_dh": [{"code": s.code, "name": s.name} for s in getattr(sp, "missing", [])]})
+    return info
+
+
+def _temperature_warning(info) -> list[str]:
+    miss = info.get("no_dh") or []
+    if not miss:
+        return []
+    names = ", ".join(m["name"] for m in miss[:12]) + (f" e mais {len(miss) - 12}" if len(miss) > 12 else "")
+    return [f"{info['t_C']:g} °C: {len(miss)} espécie(s) sem ΔrH° na base usam o log K de 25 °C: {names}."]
 
 
 def _activity(req: ActivityOptions) -> ActivityModel:
     if req.activity == "ideal":
         # γ = 1; as cargas servem só para informar I = ½ Σ c z²
         return ActivityModel(charges=component_charges())
+    A, B = thermo.dh_parameters(req.temperature, engine.DH_A, engine.DH_B)
     sizes = dict(db_ion_sizes()) if req.db_ion_sizes else {}
     sizes.update(req.ion_sizes or {})
     return ActivityModel(
@@ -101,6 +130,8 @@ def _activity(req: ActivityOptions) -> ActivityModel:
         ion_size=req.ion_size,
         ion_sizes=sizes,
         ionic_strength=req.ionic_strength,
+        A=A,
+        B=B,
     )
 
 
@@ -318,9 +349,10 @@ def api_speciate(req: SpeciateRequest):
     totals = _totals(req.totals)
     if not totals and req.fixed_ph is None:
         raise HTTPException(422, "informe ao menos um total ou um pH fixo")
-    sp = _select(totals, req.kinds, req.species_codes, req.exclude, req.solid_mode)
+    sp = _select(totals, req.kinds, req.species_codes, req.exclude, req.solid_mode, req.temperature)
     fixed = {PROTON: 10.0 ** (-req.fixed_ph)} if req.fixed_ph is not None else None
     act = _activity(req)
+    tinfo = _temperature_info(req, sp)
     r = _run(lambda: engine.solve(sp, totals, fixed=fixed, activity=act))
     r0 = None
     if r.solids:   # mesma condição sem sólidos: quanto a solução estaria supersaturada
@@ -346,9 +378,10 @@ def api_speciate(req: SpeciateRequest):
         "ionic_strength": r.ionic_strength,
         "log_gamma": r.log_gamma,
         "I_iterations": r.I_iterations,
-        "warnings": r.warnings,
+        "warnings": _temperature_warning(tinfo) + r.warnings,
         "names": _names(sp),
         "solid_mode": req.solid_mode,
+        "temperature": tinfo,
     }
 
 
@@ -367,7 +400,7 @@ def api_matrices(req: SpeciateRequest):
     de matrizes permita selecioná-las."""
     _check_kinds(req.kinds)
     totals = _totals(req.totals)
-    sp = _select(totals, req.kinds, req.species_codes, solid_mode=req.solid_mode)
+    sp = _select(totals, req.kinds, req.species_codes, solid_mode=req.solid_mode, temperature=req.temperature)
     ex = set(req.exclude or [])
     charges = component_charges()
     comp_names = {c["code"]: c["name"] for c in _components_all()}
@@ -405,6 +438,7 @@ def api_matrices(req: SpeciateRequest):
         "excluded": [{"code": c, "name": (by_code.get(c).name if c in by_code else c)} for c in (req.exclude or [])],
         "kinds": req.kinds,
         "activity_model": req.activity,
+        "temperature": _temperature_info(req, sp),
     }
 
 
@@ -417,13 +451,15 @@ def api_curve(req: CurveRequest):
     ref = req.ref or next(iter(totals))
     if ref not in totals:
         raise HTTPException(422, f"referência {ref} não está entre os totais informados")
-    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode)
+    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode, temperature=req.temperature)
     ph_values = [req.ph_min + i * (req.ph_max - req.ph_min) / (req.ph_points - 1)
                  for i in range(req.ph_points)]
     act = _activity(req)
     data = _run(lambda: engine.ph_curve(sp, totals, ph_values, ref=ref, activity=act))
     data["activity_model"] = act.model
     data["names"] = _names(sp)
+    data["temperature"] = tinfo = _temperature_info(req, sp)
+    data["warnings"] = _temperature_warning(tinfo) + list(data.get("warnings") or [])
     return data
 
 
@@ -433,11 +469,13 @@ def api_mc(req: MCRequest):
     totals = _totals(req.totals)
     if not totals and req.fixed_ph is None:
         raise HTTPException(422, "informe ao menos um total ou um pH fixo")
-    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode)
+    sp = _select(totals, req.kinds, exclude=req.exclude, solid_mode=req.solid_mode, temperature=req.temperature)
     fixed = {PROTON: 10.0 ** (-req.fixed_ph)} if req.fixed_ph is not None else None
     act = _activity(req)
     res = _run(lambda: engine.monte_carlo(sp, totals, fixed=fixed, sd=req.sd, n=req.n, seed=req.seed,
                                           activity=act))
     res["activity_model"] = act.model
     res["names"] = _names(sp)
+    res["temperature"] = tinfo = _temperature_info(req, sp)
+    res["warnings"] = _temperature_warning(tinfo) + list(res.get("warnings") or [])
     return res

@@ -127,8 +127,17 @@ uvicorn app.main:app --reload --port 8000
 
 Branch `v3`, projeto Docker `cheqmath-v3`, porta 8092 (v1: 8090; v2: 8091). Escopo:
 
-- **Temperatura**: K(T) por van 't Hoff com ΔrH° da base (expressões analíticas da aba
-  `T analítica MINTEQ` quando houver); Kw(T); A(T) e B(T) de Debye–Hückel a partir de ε_r(T) e ρ(T) da água.
+- **Temperatura** (feito; `backend/app/thermo.py`, opção `temperature` em °C, 0–60): log K(T) pela
+  expressão analítica da aba `T analítica MINTEQ` (usada como f(T) − f(25 °C), quando f(25 °C) confere
+  com o log β do banco), Kw de Bandura & Lvov (2006) para OH⁻ = H₂O − H⁺, ou van 't Hoff com ΔrH°
+  constante. Ks: o ΔrH° da planilha é o de dissolução (sentido do log Ks); no cálculo, o de formação
+  é −ΔrH°. Espécie sem ΔrH° fica com o log K de 25 °C e é listada no aviso. A(T) e B(T) de
+  Debye–Hückel/Davies por ρ (Kell, 1975) e ε_r (Malmberg & Maryott, 1956), escalados para 0,5091 e
+  0,3283 a 25 °C. Espécie da aba Species sem ΔrH° herda o 'ΔrH° MINTEQ' anotado na observação.
+  **Pendência:** a planilha da v2 somou −ν·log K_E ao log K das espécies MINTEQ com componente
+  reescrito (NH4+ → NH3, H3BO3, HS−, Cr(OH)2+, Hg(OH)2, Sb, Sn, Ti, Tl, V), mas não −ν·ΔrH°_E ao ΔrH°
+  (nem ao ΔrS°); o importador descarta o ΔrH° dessas 188 espécies até `build_sheet.py` ser corrigido
+  com os ΔrH°_E dos arquivos .vdb.
 - **Gases / sistema aberto**: aba `Gases MINTEQ`; pressão parcial fixa (ex.: CO₂ atmosférico) e
   sistema fechado com fase gasosa (volume de gás informado).
 - **Alta força iônica**: modelo de Pitzer e/ou SIT para I > 0,5 mol kg⁻¹.

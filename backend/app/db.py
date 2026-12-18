@@ -118,3 +118,27 @@ def species_meta() -> dict:
             "SELECT code, ion_size, delta_h, ref_logk, minteq_id, source, log_beta_raw, smiles FROM species")}
     finally:
         conn.close()
+
+
+@lru_cache(maxsize=1)
+def species_thermo() -> dict:
+    """v3 — {código: {'delta_h': ΔrH° no sentido de log_beta (kJ/mol), 'analytic': (A..G), 'analytic_sign'}}.
+
+    O banco guarda ΔrH° no sentido da coluna log K da planilha; para Ks essa coluna é a dissolução e
+    log_beta = −log Ks (formação do sólido), então o ΔrH° de formação é −ΔrH°(dissolução)."""
+    conn = connect()
+    try:
+        out = {}
+        for r in conn.execute("SELECT code, kind, delta_h FROM species WHERE delta_h IS NOT NULL"):
+            out[r["code"]] = {"delta_h": -float(r["delta_h"]) if r["kind"] == "Ks" else float(r["delta_h"])}
+        try:
+            rows = conn.execute("SELECT * FROM species_analytic").fetchall()
+        except sqlite3.OperationalError:   # banco gerado antes da v3
+            rows = []
+        for r in rows:
+            d = out.setdefault(r["species_code"], {})
+            d["analytic"] = (r["a"], r["b"], r["c"], r["d"], r["e"], r["f"], r["g"])
+            d["analytic_sign"] = int(r["sign"])
+        return out
+    finally:
+        conn.close()

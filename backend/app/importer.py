@@ -22,6 +22,10 @@ Regras, de acordo com Teoria.docx:
   Célula de carga vazia: metal pelo nome ('(II)', '(2+)') com alerta; sem isso, carga desconhecida
   (NULL) e alerta — o cálculo com Debye–Hückel recusa esse componente.
 
+v3 — temperatura:
+- espécie da aba Species sem ΔrH° herda o ΔrH° da duplicata descartada da aba Species MINTEQ;
+- aba 'T analítica MINTEQ' → tabela species_analytic (ver _read_analytic).
+
 v2 — base Visual MINTEQ:
 - aba 'Species MINTEQ' (cabeçalho na linha 1; até 6 componentes): espécies aquosas (ABB/complex) e
   sólidos por produto de solubilidade (tipo 'Ks', coluna log K = log Ks de DISSOLUÇÃO; no banco
@@ -115,6 +119,9 @@ class Built:
     components: list = field(default_factory=list)  # dicts: code, name, is_solvent, charge_max, charge, categories
     species: list = field(default_factory=list)     # dicts: code, name, kind, log_beta, log_beta_raw, nu, cap_of, source, note
     log: list = field(default_factory=list)         # (nível, mensagem)
+    analytic: list = field(default_factory=list)    # v3: (species_code, A..G, sign, minteq_id)
+    n_dh_inherited: int = 0                          # v3: curadas que herdaram ΔrH° da MINTEQ
+    transformed: set = field(default_factory=set)   # v3: componentes MINTEQ reescritos (coluna 'transformação')
 
 
 def _parse_charge(value):
@@ -375,6 +382,7 @@ def _read_explicit_species(ws, b: Built) -> list:
                      "log_beta": -raw if str_kind == "Ks" else raw,
                      "log_beta_raw": raw, "source": "planilha:Species", "note": None, "row": r_i,
                      "water_ref": 1 if SOLVENT in dict(nu_t) else 0, "sheet": "Species",
+                     "obs": _opt(row, hidx.get("observação")),
                      **_extra_fields(row, hidx)})
     return recs
 
@@ -445,6 +453,14 @@ def _dedupe_species(recs: list, b: Built) -> list:
         if key in seen:
             first = seen[key]
             if first["sheet"] != r["sheet"]:
+                # v3: a espécie curada sem ΔrH° herda o da duplicata MINTEQ (mesma reação)
+                if first.get("delta_h") is None and r.get("delta_h") is not None:
+                    first["delta_h"] = r["delta_h"]
+                    first["delta_h_src"] = (f"{r['sheet']} linha {r['row']} ({r['name']}"
+                                            + (f", ID {r['minteq_id']}" if r.get("minteq_id") else "") + ")")
+                    b.n_dh_inherited += 1
+                if first.get("minteq_id") is None and r.get("minteq_id") is not None:
+                    first["minteq_alias"] = r["minteq_id"]
                 b.log.append(("info", f"{r['sheet']} linha {r['row']} ({r['name']}): mesma estequiometria de "
                                       f"'{first['name']}' ({first['sheet']}); mantida a de {first['sheet']}"))
             else:
@@ -524,12 +540,14 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
     _dedupe_components(b)
     _expand_categories(b)
 
+    b.transformed = _transformed_components(_sheet(wb, "components"))
     explicit = _read_explicit_species(_sheet_exact(wb, "species"), b)
     _hydrolysis_series_alert(explicit, b)
     ws_m = next((w for w in wb.worksheets if _norm(w.title) == "species minteq"), None)
     if ws_m is not None:
         explicit += _read_minteq_species(ws_m, b)
     explicit = _dedupe_species(_check_species_components(explicit, b), b)
+    _delta_h_rules(explicit, b)
     aq_recs = [r for r in explicit if r["kind"] in ("ABB", "complex")]
     cap_recs = [r for r in explicit if r["kind"] == "S0"]
     ks_recs = [r for r in explicit if r["kind"] == "Ks"]
@@ -571,7 +589,100 @@ def build(xlsx_path: Path = DEFAULT_XLSX) -> Built:
         next_i += 1
         r["cap_of"] = None
         b.species.append(r)
+
+    if b.n_dh_inherited:
+        b.log.append(("info", f"{b.n_dh_inherited} espécie(s) da aba Species sem ΔrH° receberam o ΔrH° da "
+                              f"duplicata na aba Species MINTEQ (mesma estequiometria)"))
+    ws_t = next((w for w in wb.worksheets if _norm(w.title) == "t analítica minteq"), None)
+    if ws_t is not None:
+        _read_analytic(ws_t, b)
     return b
+
+
+DH_NOTE_RE = re.compile(r"ΔrH° MINTEQ = ([-+\d.eE]+) kJ/mol(?: \(([^)]*)\))?")
+
+
+def _transformed_components(ws) -> set:
+    """Códigos dos componentes cuja forma MINTEQ foi reescrita (coluna 'transformação MINTEQ →
+    componente' preenchida: NH4+ → NH3, H3BO3, HS−, Cr(OH)2+, Hg(OH)2 → Hg2+ …)."""
+    head = [_norm(x) for x in next(ws.iter_rows(min_row=1, max_row=1, values_only=True), ())]
+    col = _component_columns(head)
+    tcol = next((k for k, x in enumerate(head) if x and x.startswith("transformação")), None)
+    if tcol is None:
+        return set()
+    out = set()
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        code, tr = _opt(row, col["code"]), _opt(row, tcol)
+        if code and tr and str(tr).strip():
+            out.add(str(code).strip())
+    return out
+
+
+def _delta_h_rules(recs: list, b: Built) -> None:
+    """v3 — ΔrH° usado na correção de temperatura.
+
+    1) Espécie da aba MINTEQ com componente reescrito (b.transformed): a planilha da v2 somou
+       −ν·log K_E ao log K, mas não somou −ν·ΔrH°_E ao ΔrH° (build_sheet.py, v2). O ΔrH° dessas linhas
+       não é o da reação da planilha: é descartado (fica a 25 °C, com aviso) até a correção.
+    2) Espécie da aba Species sem ΔrH°: usa o 'ΔrH° MINTEQ = x kJ/mol' anotado na observação, se a
+       espécie não tem componente reescrito (mesma reação na base MINTEQ e na planilha).
+    """
+    n_bad, n_note = 0, 0
+    for r in recs:
+        comps = {c for c, _ in r["nu"]}
+        bad = bool(comps & b.transformed)
+        if r["sheet"] != "Species" and bad and r.get("delta_h") is not None:
+            r["note"] = ((r["note"] + "; ") if r["note"] else "") + (
+                f"ΔrH° da planilha ({r['delta_h']:g} kJ/mol) na base MINTEQ do componente reescrito; não usado")
+            r["delta_h"] = None
+            n_bad += 1
+        elif r["sheet"] == "Species" and r.get("delta_h") is None and not bad and r.get("obs"):
+            m = DH_NOTE_RE.search(str(r["obs"]))
+            if m:
+                r["delta_h"] = float(m.group(1))
+                r["delta_h_src"] = "observação: ΔrH° MINTEQ" + (f" ({m.group(2)})" if m.group(2) else "")
+                n_note += 1
+    if n_bad:
+        b.log.append(("alerta", f"{n_bad} espécie(s) MINTEQ com componente reescrito ({', '.join(sorted(b.transformed))}): "
+                                f"ΔrH° não usado (falta somar −ν·ΔrH° da transformação; build_sheet.py da v2)"))
+    if n_note:
+        b.log.append(("info", f"{n_note} espécie(s) da aba Species com ΔrH° tirado da observação (ΔrH° MINTEQ)"))
+
+
+def _read_analytic(ws, b: Built) -> None:
+    """Aba 'T analítica MINTEQ': MINTEQ ID, nome, A..G (log K = A + B T + C/T + D log T + E T² +
+    F/T² + G √T, T em K). Liga-se à espécie do banco pelo ID MINTEQ (da própria linha ou da
+    duplicata MINTEQ de uma espécie curada). O sentido da reação é conferido em 25 °C: f(T₀) deve
+    ser ≈ +log_beta ou ≈ −log_beta (|diferença| ≤ 0,5); senão a expressão não é usada."""
+    from .thermo import T0, analytic_f
+    by_id = {}
+    for sp in b.species:
+        for key in ("minteq_id", "minteq_alias"):
+            if sp.get(key) is not None:
+                by_id.setdefault(int(sp[key]), sp)
+    used = 0
+    for r_i, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
+        mid = _num(_opt(row, 0))
+        if mid is None:
+            continue
+        coef = tuple(_num(_opt(row, k)) for k in range(2, 9))
+        if all(c in (None, 0) for c in coef):
+            continue
+        sp = by_id.get(int(mid))
+        name = _opt(row, 1)
+        if sp is None:
+            b.log.append(("info", f"{ws.title} linha {r_i} ({name}, ID {int(mid)}): espécie fora do banco; ignorada"))
+            continue
+        f0 = analytic_f(coef, T0)
+        lb = sp["log_beta"]
+        sign = 1 if abs(f0 - lb) <= abs(f0 + lb) else -1
+        if abs(f0 - sign * lb) > 0.5:
+            b.log.append(("alerta", f"{ws.title} linha {r_i} ({name}): f(25 °C) = {f0:.3f} não confere com "
+                                    f"log β = {lb:.3f} de '{sp['name']}' (reação diferente); usa-se ΔrH°"))
+            continue
+        b.analytic.append((sp["code"], *coef, sign, int(mid)))
+        used += 1
+    b.log.append(("info", f"{used} expressão(ões) analítica(s) de log K(T) associada(s) a espécies do banco"))
 
 
 def _sheet_exact(wb, name: str):
@@ -611,11 +722,16 @@ def _write_db_file(b: Built, db_path: Path) -> None:
         )
         conn.executemany(
             "INSERT INTO species(code, name, kind, log_beta, log_beta_raw, cap_of, water_ref, source, note, "
-            "ion_size, delta_h, ref_logk, minteq_id, smiles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "ion_size, delta_h, delta_h_src, ref_logk, minteq_id, smiles) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(s["code"], s["name"], s["kind"], s["log_beta"], s["log_beta_raw"],
               s["cap_of"], s.get("water_ref", 0), s["source"], s["note"], s.get("ion_size"),
-              s.get("delta_h"), s.get("ref_logk"), s.get("minteq_id"), s.get("smiles")) for s in b.species],
+              s.get("delta_h"), s.get("delta_h_src"), s.get("ref_logk"), s.get("minteq_id"), s.get("smiles"))
+             for s in b.species],
         )
+        conn.executemany(
+            "INSERT INTO species_analytic(species_code, a, b, c, d, e, f, g, sign, minteq_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", b.analytic)
         conn.executemany(
             "INSERT INTO stoich(species_code, comp_code, nu) VALUES (?, ?, ?)",
             [(s["code"], j, nu) for s in b.species for j, nu in s["nu"]],

@@ -10,7 +10,7 @@
 <body>
   <header>
     <h1>ChEqMath</h1>
-    <span class="sub">Chemical Equilibria Mathematics · especiação em solução aquosa · modelo componentes–espécies · 25 °C · base própria + Visual MINTEQ</span>
+    <span class="sub">Chemical Equilibria Mathematics · especiação em solução aquosa · modelo componentes–espécies · 0–60 °C · base própria + Visual MINTEQ</span>
     <span class="sub" id="version"></span>
   </header>
   <div id="banner" hidden></div>
@@ -31,6 +31,12 @@
     <p><strong>Davies:</strong> log γ = −A z² [√I / (1 + √I) − 0,3 I], válida para I ≲ 0,5 mol/L.</p>
     <p>A = 0,5091; B = 0,3283 Å⁻¹ (25 °C). å: valor da base (Visual MINTEQ, comp_2008/thermo) quando houver e a
       opção estiver marcada; senão, o å padrão.</p>
+    <p>Outra temperatura: A ∝ ρ<sup>½</sup>(ε<sub>r</sub>T)<sup>−3/2</sup> e B ∝ ρ<sup>½</sup>(ε<sub>r</sub>T)<sup>−½</sup>,
+      com ρ da água de Kell (1975) e ε<sub>r</sub> de Malmberg &amp; Maryott (1956), escalados para os valores acima a 25 °C
+      (A = 0,490 a 0 °C; 0,543 a 60 °C).</p>
+    <p><strong>Constantes em função de T:</strong> log K(T) = log K(25 °C) − ΔrH°/(R ln 10)·(1/T − 1/298,15)
+      (van 't Hoff, ΔrCp° = 0); expressão analítica da base quando existe (ex.: calcita, Plummer &amp; Busenberg, 1982);
+      K<sub>w</sub> de Bandura &amp; Lvov (2006). Espécie sem ΔrH° fica com o log K de 25 °C.</p>
     <p>I fixa em branco: a força iônica é calculada da solução, I = ½ Σ c<sub>i</sub> z<sub>i</sub>².</p>
     <form method="dialog"><button type="submit">Fechar</button></form>
   </dialog>
@@ -114,8 +120,7 @@
           <label title="Debye–Hückel estendida: usa o å de cada componente/espécie da base (Visual MINTEQ) quando houver; os demais usam o å padrão"><input id="dh-db" type="checkbox" checked disabled> å da base, quando houver</label>
         </div>
         <p class="hint"><a href="#" id="act-help-link">Equações e constantes dos modelos</a></p>
-        <label class="temp">Temperatura <input id="temp" type="number" value="25" disabled
-          title="Nesta versão os cálculos são feitos apenas a 25 °C"> °C</label>
+        <label class="temp" title="0 a 60 °C. log K(T): expressão analítica (quando há), Kw de Bandura &amp; Lvov (2006) ou van 't Hoff com ΔrH° da base; espécies sem ΔrH° ficam com o log K de 25 °C (aviso no resultado). A e B de Debye–Hückel/Davies também mudam com T.">Temperatura <input id="temp" type="number" value="25" min="0" max="60" step="0.1"> °C</label>
         <h2 class="mt">Tipos de equilíbrio</h2>
         <div class="kinds">
           <label><input type="checkbox" name="kind" value="ABB" checked> Ácido-base</label>

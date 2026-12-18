@@ -31,10 +31,20 @@ CREATE TABLE species (
     source       TEXT NOT NULL,            -- 'planilha:Species' | 'gerada:pKa'
     note         TEXT,                     -- correções e observações
     ion_size     REAL,                     -- å (Å) da base; NULL = padrão
-    delta_h      REAL,                     -- ΔrH° (kJ/mol), informativo
+    delta_h      REAL,                     -- ΔrH° (kJ/mol), no sentido da coluna log K da planilha (Ks: dissolução)
+    delta_h_src  TEXT,                     -- origem do ΔrH° quando não é a da própria linha (v3)
     ref_logk     TEXT,                     -- 'Ref n' (aba Referências)
     minteq_id    INTEGER,                  -- ID na base Visual MINTEQ
     smiles       TEXT                      -- estrutura (coluna SMILES das abas de espécies)
+);
+
+-- v3: log K(T) analítico (aba 'T analítica MINTEQ'): f(T) = A + B T + C/T + D log T + E T² + F/T² + G √T.
+-- sign: +1 se f(25 °C) ≈ log_beta, −1 se f(25 °C) ≈ −log_beta (reação escrita no sentido oposto).
+CREATE TABLE species_analytic (
+    species_code TEXT PRIMARY KEY REFERENCES species(code),
+    a REAL, b REAL, c REAL, d REAL, e REAL, f REAL, g REAL,
+    sign INTEGER NOT NULL CHECK (sign IN (1, -1)),
+    minteq_id INTEGER
 );
 
 CREATE TABLE stoich (

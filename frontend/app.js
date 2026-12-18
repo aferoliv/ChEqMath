@@ -174,8 +174,22 @@ function setupFixedPH() {
   syncFixedPH();
 }
 
+// Temperatura do cálculo (°C, 0–60; v3)
+function temperature() {
+  const v = parseFloat($("temp").value);
+  if (!Number.isFinite(v) || v < 0 || v > 60) throw new Error("Temperatura deve estar entre 0 e 60 °C.");
+  return v;
+}
+
 function calcOpts() {
-  return { ...activityOpts(), exclude: [...excluded], solid_mode: solidMode() };
+  return { ...activityOpts(), exclude: [...excluded], solid_mode: solidMode(), temperature: temperature() };
+}
+
+// Avisos devolvidos pela API (ex.: espécies sem ΔrH° fora de 25 °C)
+function tempNote(r) {
+  const t = r?.temperature;
+  if (!t || Math.abs(t.t_C - 25) < 1e-9) return "";
+  return `${dec(t.t_C, 1)} °C (pKw = ${dec(t.pKw, 3)})`;
 }
 
 // Os sólidos (S0 e Ks) entram sempre na lista de tipos; a caixa "Sólidos (S0 / Ks)" funciona como
@@ -628,7 +642,9 @@ async function runCurve() {
     const Is = data.ionic_strength;
     msg += ` ${MODEL_LABEL[data.activity_model]}: I de ${fmt(Math.min(...Is))} a ${fmt(Math.max(...Is))} mol/L.`;
   }
-  status(msg);
+  if (tempNote(data)) msg += ` ${tempNote(data)}.`;
+  (data.warnings || []).forEach((w) => { msg += " " + w; });
+  status(msg, !!(data.warnings || []).length);
 }
 
 const chem = (name) => ({ html: chemHTML(name) });   // célula de tabela com fórmula formatada
@@ -925,11 +941,12 @@ async function runPoint() {
     const tH = r.implied_totals?.[PROTON];
     $("summary").textContent = `pH = ${dec(body.fixed_ph, 2)} (fixo)   ·   ` +
       (Number.isFinite(tH) ? `T(H⁺) necessário = ${fmt(tH)} mol/L   ·   ` : "") +
-      `I = ${fmt(r.ionic_strength)} mol/L`;
+      `I = ${fmt(r.ionic_strength)} mol/L` + (tempNote(r) ? `   ·   ${tempNote(r)}` : "");
     $("summary").title = "T_H⁺: prótons a adicionar (positivo, ácido) ou retirar (negativo, base) para manter o pH, " +
       "contados em relação às formas dos componentes (balanço de prótons).";
   } else {
-    $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L`;
+    $("summary").textContent = `pH = ${fmt(r.ph)}   ·   I = ${fmt(r.ionic_strength)} mol/L` +
+      (tempNote(r) ? `   ·   ${tempNote(r)}` : "");
     $("summary").title = "";
   }
   const h = document.createElement("p");
@@ -1007,8 +1024,14 @@ async function runMC() {
   const out = $("mc-result");
   out.textContent = "";
   const h2 = document.createElement("h2");
-  h2.textContent = "Incerteza (Monte Carlo)";
+  h2.textContent = "Incerteza (Monte Carlo)" + (tempNote(r) ? ` — ${tempNote(r)}` : "");
   out.append(h2);
+  (r.warnings || []).forEach((w) => {
+    const p = document.createElement("p");
+    p.className = "warn-msg";
+    p.textContent = w;
+    out.append(p);
+  });
   if (r.pH) {
     const p = document.createElement("p");
     p.textContent =
@@ -1343,6 +1366,7 @@ function collectConditions() {
     activity: { model: activityModel(), ion_size: val("dh-a"), ionic_strength: val("dh-I"), db_ion_sizes: chk("dh-db") },
     kinds: [...document.querySelectorAll("input[name=kind]")].filter((x) => x.checked).map((x) => x.value),
     solid_mode: solidMode(),
+    temperature: val("temp"),
     fixed_ph: { on: chk("ph-fix"), value: val("ph-fix-val") },
     // só as exclusões que valem para os componentes atuais (espécies dissolvidas e sólidos possíveis)
     excluded: (() => {
@@ -1408,6 +1432,7 @@ async function applyConditions(data) {
     $("ph-fix").checked = false;
   }
   syncFixedPH();
+  $("temp").value = data.temperature !== undefined && data.temperature !== "" ? data.temperature : 25;
   const mode = data.solid_mode === "Ks" ? "Ks" : "S0";
   document.querySelector(`input[name=solid-mode][value="${mode}"]`).checked = true;
   // exclusões
