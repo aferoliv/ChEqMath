@@ -444,7 +444,9 @@ function renderCombo() {
   }
   combo.active = combo.list.length && query.trim() ? 0 : -1;
   highlightCombo();
-  openCombo(true);
+  // só abre com o foco na busca: após adicionar, o foco vai para o campo do total (addRow)
+  // e a lista não pode reabrir sem que um blur volte a fechá-la
+  openCombo(document.activeElement === $("comp-search"));
 }
 
 function highlightCombo() {
@@ -474,6 +476,10 @@ function setupCombo() {
   inp.addEventListener("input", renderCombo);
   inp.addEventListener("focus", renderCombo);
   inp.addEventListener("blur", () => openCombo(false));
+  // clique fora da caixa de busca fecha a lista (garantia além do blur)
+  document.addEventListener("mousedown", (e) => {
+    if (!$("comp-combo").contains(e.target)) openCombo(false);
+  });
   inp.addEventListener("keydown", (e) => {
     const n = Math.min(combo.list.length, 300);
     if (e.key === "ArrowDown") {
