@@ -828,18 +828,29 @@ function renderAnalytic(r, tots) {
   Object.entries(r.solids || {}).forEach(([code, m]) => {
     (nuOf[code] || []).forEach(([j, nu]) => { inSolids[j] = (inSolids[j] || 0) + nu * m; });
   });
+  // Somas com sinais (ex.: H⁺: [H⁺] − [OH⁻] + [HSCN] + …) se cancelam e deixam resíduo de arredondamento
+  // (~10⁻¹⁵ dos termos). Valor menor que 10⁻¹⁰ × Σ|termos| é mostrado como 0.
+  const REL = 1e-10;
+  const snap = (v, scale) => (Math.abs(v) <= REL * scale ? 0 : v);
+  const solScale = {};
   const inSolution = (j) => {
     let s = r.free[j] ?? 0;
+    let a = Math.abs(s);
     Object.entries(r.species).forEach(([code, c]) => {
       const nu = Object.fromEntries(nuOf[code] || []);
       s += (nu[j] || 0) * c;
+      a += Math.abs((nu[j] || 0) * c);
     });
-    return s;
+    solScale[j] = a;
+    return snap(s, a);
   };
   const rows = comps.map((j) => {
-    let total = tots[j] ?? r.implied_totals?.[j] ?? inSolution(j) + (inSolids[j] || 0);
-    if (!(j in tots) && Math.abs(total) < 1e-12) total = 0;   // T_H+ não informado = 0 (ruído numérico)
-    return [chem(names[j] || j), fmt(total), fmt(inSolution(j)), fmt(inSolids[j] || 0)];
+    const sol = inSolution(j);
+    const sld = inSolids[j] || 0;
+    const scale = solScale[j] + Math.abs(sld);
+    let total = tots[j] ?? r.implied_totals?.[j] ?? sol + sld;
+    if (!(j in tots)) total = snap(total, scale);   // T_H+ não informado = 0 (ruído numérico)
+    return [chem(names[j] || j), fmt(total), fmt(sol), fmt(snap(sld, scale))];
   });
   const box = $("analytic");
   box.textContent = "";
