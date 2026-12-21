@@ -186,3 +186,6 @@ tr.has-struct:hover td { background: #f0fdfa; }
 .ph-fix [hidden] { display: none; }
 body.ph-fixed #comp-list .row[data-code="0002"],
 body.ph-fixed #comp-list .row[data-code="__OH__"] { opacity: .45; }
+
+.btn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.graph-btn:disabled { opacity: .45; cursor: default; }

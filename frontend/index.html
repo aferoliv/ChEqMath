@@ -158,7 +158,13 @@
             soma das concentrações no equilíbrio das espécies dissolvidas que contêm os dois componentes
             (ν ≠ 0 em ambos; sólidos não entram).</p>
         </div>
-        <button id="btn-graphs" class="graph-btn" type="button" aria-expanded="false">Gráficos</button>
+        <div class="btn-line">
+          <button id="btn-graphs" class="graph-btn" type="button" aria-expanded="false">Gráficos</button>
+          <button id="btn-export" class="graph-btn" type="button" disabled
+            title="Acrescenta a condição calculada como nova coluna da série (mesmos componentes) e baixa o CSV: variável | condição 1 | condição 2 | …">Exportar CSV</button>
+          <button id="btn-export-new" class="small-btn" type="button" title="Zera a série: o próximo Exportar começa na coluna 1">Nova série</button>
+          <span id="export-hint" class="hint"></span>
+        </div>
       </div>
       <div id="point-result" class="panel"><p class="hint">Concentrações e atividades aparecem aqui.</p></div>
     </section>

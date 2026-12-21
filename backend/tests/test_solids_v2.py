@@ -142,9 +142,9 @@ def test_api_calcite_precipitates(client):
     assert r.status_code == 200
     j = r.json()
     sat = {s["name"]: s for s in j["saturation"]}
-    assert sat["Calcite"]["SI"] == pytest.approx(0, abs=1e-8)
-    assert sat["Calcite"]["m"] > 0 and sat["Aragonite"]["SI"] < 0
-    assert sat["Aragonite"]["m"] == 0
+    assert sat["CaCO3 — Calcite"]["SI"] == pytest.approx(0, abs=1e-8)
+    assert sat["CaCO3 — Calcite"]["m"] > 0 and sat["CaCO3 — Aragonite"]["SI"] < 0
+    assert sat["CaCO3 — Aragonite"]["m"] == 0
 
 
 def test_api_solid_mode(client):

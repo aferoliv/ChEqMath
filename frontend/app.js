@@ -731,6 +731,9 @@ function orderKey(e) {
 
 let barData = null; // último resultado de ponto: {labels, values}
 let lastPoint = null; // último resultado de ponto completo (para o gráfico por componente)
+let lastExport = null;   // última condição calculada (exportação CSV)
+let lastAnalytic = {};   // concentrações analíticas da última condição (exportação CSV)
+const EXPORT_KEY = "cheqmath.export";
 
 // Gráfico "espécies de um componente": contribuição ν_ij·c_i de cada espécie dissolvida que
 // contém o componente j (ν > 0), mais a forma livre; % em relação ao total em solução.
@@ -842,6 +845,7 @@ function pointComponents(tots) {
 // e a lista de sólidos formados (m_s, mol/L de sistema).
 function renderAnalytic(r, tots) {
   const comps = pointComponents(tots);
+  lastAnalytic = {};
   const inSolids = {};
   Object.entries(r.solids || {}).forEach(([code, m]) => {
     (nuOf[code] || []).forEach(([j, nu]) => { inSolids[j] = (inSolids[j] || 0) + nu * m; });
@@ -868,6 +872,7 @@ function renderAnalytic(r, tots) {
     const scale = solScale[j] + Math.abs(sld);
     let total = tots[j] ?? r.implied_totals?.[j] ?? sol + sld;
     if (!(j in tots)) total = snap(total, scale);   // T_H+ não informado = 0 (ruído numérico)
+    lastAnalytic[j] = { total, sol, sld: snap(sld, scale) };
     return [chem(names[j] || j), fmt(total), fmt(sol), fmt(snap(sld, scale))];
   });
   const box = $("analytic");
@@ -993,6 +998,8 @@ async function runPoint() {
   status("calculando…");
   const r = await api("/api/speciate", body);
   Object.assign(names, r.names);
+  lastExport = { body, r, units: rowUnitsByCode() };
+  $("btn-export").disabled = false;
   const out = $("point-result");
   out.textContent = "";
   const lbl = MODEL_LABEL[r.activity_model];
@@ -1688,6 +1695,9 @@ async function init() {
       $("dh-I").disabled = m === "ideal";
     });
     $("btn-graphs").addEventListener("click", toggleGraphs);
+    $("btn-export").addEventListener("click", exportPoint);
+    $("btn-export-new").addEventListener("click", newExportSeries);
+    updateExportHint();
     ["bar-log", "bar-min", "bar-max"].forEach((id) => $(id).addEventListener("change", plotBars));
     ["curve-log", "curve-xmin", "curve-xmax", "curve-ymin", "curve-ymax"].forEach((id) =>
       $(id).addEventListener("change", plotCurve));
@@ -1705,3 +1715,122 @@ async function init() {
 }
 
 init();
+
+
+// ---------- exportação (CSV em colunas: variável | condição 1 | condição 2 | …) ----------
+// Cada "Exportar" acrescenta uma coluna com a condição calculada à série guardada no navegador e
+// baixa o CSV da série inteira. A série continua enquanto o conjunto de componentes for o mesmo;
+// com outros componentes, começa uma série nova. Linhas casadas pelo rótulo (variável ausente = vazio).
+// CSV para Excel em português: separador ";", vírgula decimal, UTF-8 com BOM.
+
+function rowUnitsByCode() {
+  const u = {};
+  document.querySelectorAll("#comp-list .row").forEach((row) => { u[row.dataset.code] = rowUnit(row); });
+  return u;
+}
+
+function loadSeries() {
+  try { return JSON.parse(localStorage.getItem(EXPORT_KEY)) || null; } catch (e) { return null; }
+}
+
+function saveSeries(sr) {
+  try { localStorage.setItem(EXPORT_KEY, JSON.stringify(sr)); } catch (e) { /* sem storage */ }
+}
+
+function updateExportHint() {
+  const sr = loadSeries();
+  const n = sr ? sr.cols.length : 0;
+  $("export-hint").textContent = n ? `série com ${n} condição(ões) exportada(s)` : "nenhuma condição exportada";
+}
+
+function newExportSeries() {
+  try { localStorage.removeItem(EXPORT_KEY); } catch (e) { /* sem storage */ }
+  updateExportHint();
+  status("série de exportação zerada: o próximo Exportar começa na coluna 1.");
+}
+
+// [rótulo, valor] da condição calculada (entradas e saídas)
+function pointRows() {
+  const { body, r } = lastExport;
+  const nm = (c) => (c === OH ? "OH⁻" : names[c] || c);
+  const rows = [];
+  const add = (k, v) => rows.push([k, v]);
+  const model = { ideal: "ideal (γ = 1)", dh_ext: "Debye-Hückel estendida", davies: "Davies" }[r.activity_model] || r.activity_model;
+  add("ENTRADA", "");
+  add("temperatura (°C)", body.temperature ?? 25);
+  add("modelo de atividade", model);
+  if (body.activity === "dh_ext") add("å padrão (Å)", body.ion_size);
+  add("I fixa (mol/L)", body.ionic_strength ?? "");
+  add("pH fixo", body.fixed_ph ?? "");
+  add("sólidos com S0 e Ks: usa", body.solid_mode);
+  add("tipos de equilíbrio", (body.kinds || []).join(", "));
+  add("espécies excluídas (nº)", (body.exclude || []).length);
+  document.querySelectorAll("#comp-list .row").forEach((row) => {
+    const v = rowTotal(row);
+    add(`total ${nm(row.dataset.code)} (mol/L)`, v === null ? "" : v);
+  });
+  add("SAÍDA", "");
+  add("pH", r.ph);
+  add("I (mol/L)", r.ionic_strength);
+  if (body.fixed_ph !== undefined && r.implied_totals?.[PROTON] !== undefined) add("T(H⁺) necessário (mol/L)", r.implied_totals[PROTON]);
+  if (r.charge_balance) {
+    add("falta de eletrólitos (mol/L)", r.charge_balance.electrolyte_deficit);
+    add("qxcx (mol/L)", r.charge_balance.qxcx);
+  }
+  add("resíduo máximo", r.residual);
+  Object.entries(lastAnalytic).forEach(([j, a]) => {
+    add(`${nm(j)}: em solução (mol/L)`, a.sol);
+    add(`${nm(j)}: nos sólidos (mol/L)`, a.sld);
+  });
+  const conc = { ...r.free, ...r.species };
+  Object.keys(conc).filter((c) => c !== WATER).forEach((c) => {
+    add(`[${nm(c)}] (mol/L)`, conc[c]);
+    add(`log γ ${nm(c)}`, r.log_gamma?.[c] ?? 0);
+  });
+  (r.saturation || []).forEach((x) => {
+    add(`SI ${x.name}`, x.SI ?? "");
+    add(`m ${x.name} (mol/L)`, x.m ?? 0);
+  });
+  return rows;
+}
+
+function csvCell(v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (typeof v === "number") return Number.isFinite(v) ? String(Number(v.toPrecision(10))).replace(".", ",").replace("e", "E") : "";
+  const t = String(v);
+  return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+
+function exportPoint() {
+  if (!lastExport) return status("Calcule uma condição antes de exportar.", true);
+  const key = Object.keys(lastExport.units).sort().join(",");
+  let sr = loadSeries();
+  let msg = "";
+  if (!sr || sr.key !== key) {
+    if (sr) msg = "componentes diferentes da série anterior: começou uma série nova. ";
+    sr = { key, labels: [], cols: [], stamps: [] };
+  }
+  const rows = pointRows();
+  const col = {};
+  rows.forEach(([k, v]) => {
+    if (!sr.labels.includes(k)) sr.labels.push(k);
+    col[k] = v;
+  });
+  sr.cols.push(col);
+  sr.stamps.push(new Date().toLocaleString("pt-BR"));
+  saveSeries(sr);
+  const header = ["variável", ...sr.cols.map((_, i) => `condição ${i + 1}`)];
+  const lines = [header.map(csvCell).join(";"),
+    ["data/hora", ...sr.stamps].map(csvCell).join(";"),
+    ...sr.labels.map((k) => [k, ...sr.cols.map((c) => (k in c ? c[k] : ""))].map(csvCell).join(";"))];
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const fname = `cheqmath_exportacao_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  a.download = fname;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  updateExportHint();
+  status(`${msg}exportado: condição ${sr.cols.length} em ${fname} (pasta de downloads).`);
+}

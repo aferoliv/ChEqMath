@@ -173,7 +173,7 @@ function updateStatus() {
   if (!data) return;
   const nameOf = {};
   data.species.forEach((s) => { nameOf[s.code] = s.name; });
-  data.solids.forEach((s) => { nameOf[s.code] = s.name.match(/\(s\)\s*$/i) ? s.name : `${s.name}(s)`; });
+  data.solids.forEach((s) => { nameOf[s.code] = (s.name.match(/\(s\)\s*$/i) || s.name.includes(" — ")) ? s.name : `${s.name}(s)`; });
   const ex = [...excl].filter((c) => c in nameOf);
   $("mat-ex").innerHTML = ex.length
     ? ex.map((c) => chemHTML(nameOf[c])).join(", ")

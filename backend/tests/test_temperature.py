@@ -70,7 +70,7 @@ def test_temperature_range_and_warning():
 def test_calcite_analytic():
     # calcita: expressão analítica (Plummer & Busenberg, 1982) → log Ks(T) diminui com T
     from app.db import all_species, species_thermo
-    cal = next(s for s in all_species() if s.name == "Calcite")
+    cal = next(s for s in all_species() if s.name.endswith("Calcite"))
     th = species_thermo()[cal.code]
     assert "analytic" in th
     d10, how = thermo.log_beta_shift(cal, 10.0, species_thermo())
@@ -94,3 +94,11 @@ def test_charge_balance_qxcx():
     cb = r["charge_balance"]
     assert cb["electrolyte_deficit"] == pytest.approx(0.1)          # acetato⁻ 0,1
     assert cb["qxcx"] - cb["electrolyte_deficit"] == pytest.approx(-r["implied_totals"]["0002"], rel=1e-6)
+
+
+def test_solid_formulas():
+    from app.db import all_species
+    names = {s.name for s in all_species()}
+    for n in ("CaCO3 — Calcite", "CaSO4·2H2O — Gypsum", "PbS — Galena", "SiO2 — Quartz",
+              "Fe2O3 — Hematite", "Cu2(CO3)(OH)2 — Malachite", "Ca5(PO4)3(OH) — Hydroxyapatite"):
+        assert n in names, n

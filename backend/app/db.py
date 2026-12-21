@@ -58,12 +58,18 @@ def load_species(conn: sqlite3.Connection) -> list[Species]:
     for r in conn.execute("SELECT species_code, comp_code, nu FROM stoich"):
         nu = float(r["nu"])
         stoich.setdefault(r["species_code"], []).append((r["comp_code"], int(nu) if nu.is_integer() else nu))
+    # sólidos com nome de mineral (base MINTEQ) ganham a fórmula na frente: "PbS — Galena"
+    from .formula import component_groups, display_name, solid_formula
+    groups = component_groups([dict(c) for c in conn.execute("SELECT code, smiles, charge FROM components")])
     out = []
     for r in conn.execute("SELECT code, name, kind, log_beta, cap_of, water_ref FROM species ORDER BY code"):
+        name = r["name"]
+        if r["kind"] in ("Ks", "S0"):
+            name = display_name(name, solid_formula(stoich.get(r["code"], []), groups))
         out.append(
             Species(
                 code=r["code"],
-                name=r["name"],
+                name=name,
                 kind=r["kind"],
                 log_beta=float(r["log_beta"]),
                 nu=tuple(stoich.get(r["code"], [])),
