@@ -91,7 +91,12 @@ main.page { display: block; padding: 16px; }
 .kinds label { display: inline-block !important; margin-right: 12px !important; }
 .calc-row { display: flex; justify-content: center; margin: 16px 0 8px; }
 .calc-row .big-btn { width: auto; min-width: 320px; margin: 0; }
-.results-grid { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.results-grid { display: grid; grid-template-columns: minmax(380px, 1fr) minmax(0, max-content); gap: 16px; align-items: start; }
+/* tabela de espécies só com a largura do conteúdo: a sobra fica para as caixas da esquerda */
+#point-result table { width: auto; }
+#point-result th, #point-result td { padding-left: 10px; padding-right: 10px; white-space: nowrap; }
+#point-result > p { max-width: 560px; }
+#analytic, #solids, #combos { overflow-x: auto; }   /* tela estreita: rola em vez de cortar colunas */
 .res-left { display: flex; flex-direction: column; gap: 12px; }
 .summary { font-size: 1.15rem; font-weight: 600; color: #0f172a; }
 #combos table { width: auto; }
