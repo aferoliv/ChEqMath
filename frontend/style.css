@@ -46,7 +46,8 @@ th, td { border-bottom: 1px solid #e2e8f0; padding: 4px 6px; text-align: left; }
 .dropdown[open] > summary::after { content: "▴"; }
 .dd-box { max-height: 220px; overflow-y: auto; border-top: 1px solid #e2e8f0; padding: 4px 8px; }
 .dd-box label { display: block; font-size: .88rem; margin: 3px 0; }
-.comp-list .row { grid-template-columns: 1fr 90px 24px; }
+.comp-list .row { grid-template-columns: 1fr 86px 76px 24px; }
+.comp-list .row select.unit { font: inherit; font-size: .8rem; padding: 2px; border: 1px solid #cbd5e1; border-radius: 4px; }
 .comp-list .row .rm { border: 0; background: none; color: #b91c1c; cursor: pointer; padding: 0; }
 .bar-ctrl { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: .88rem; margin-bottom: 6px; }
 .bar-ctrl input[type=number] { width: 110px; }

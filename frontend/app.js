@@ -213,12 +213,32 @@ function syncS0Box() {
 // Hidroxila: a concentração informada entra como T_H⁺ negativo (OH⁻ = −H⁺ no balanço de prótons).
 const OH = "__OH__";
 
+// Unidade de concentração escolhida em cada componente; a API recebe sempre mol/L.
+const UNITS = { "mol/L": 1, "mmol/L": 1e-3, "µmol/L": 1e-6 };
+const UNIT_KEY = "cheqmath.unit";   // última unidade usada (padrão das próximas linhas)
+
+function defaultUnit() {
+  try { const u = localStorage.getItem(UNIT_KEY); if (u in UNITS) return u; } catch (e) { /* sem storage */ }
+  return "mol/L";
+}
+
+function rowUnit(row) {
+  const u = row.querySelector("select.unit")?.value;
+  return u in UNITS ? u : "mol/L";
+}
+
+// total de uma linha em mol/L (null se vazio)
+function rowTotal(row) {
+  const num = row.querySelector("input[type=number]");
+  if (num.value === "") return null;
+  return parseFloat(num.value) * UNITS[rowUnit(row)];
+}
+
 function totals() {
   const out = {};
   document.querySelectorAll("#comp-list .row").forEach((row) => {
-    const num = row.querySelector("input[type=number]");
-    if (num.value === "") return;
-    const v = parseFloat(num.value);
+    const v = rowTotal(row);
+    if (v === null) return;
     if (row.dataset.code === OH) out[PROTON] = (out[PROTON] || 0) - v;
     else out[row.dataset.code] = (out[row.dataset.code] || 0) + v;
   });
@@ -531,7 +551,7 @@ function addSelected() {
   refreshStructSelect(code);
 }
 
-function addRow(code, value, focus) {
+function addRow(code, value, focus, unit) {
   const row = document.createElement("div");
   row.className = "row";
   row.dataset.code = code;
@@ -540,16 +560,26 @@ function addRow(code, value, focus) {
   const num = document.createElement("input");
   num.type = "number";
   num.step = "any";
-  num.placeholder = "mol/L";
   if (value !== "" && value !== null && value !== undefined) num.value = value;
   num.addEventListener("input", refreshRefSelect);
+  // unidade: o número digitado é lido nessa unidade (trocar a unidade não converte o número)
+  const sel = document.createElement("select");
+  sel.className = "unit";
+  sel.title = "unidade da concentração total deste componente";
+  Object.keys(UNITS).forEach((u) => sel.add(new Option(u, u)));
+  sel.value = unit in UNITS ? unit : defaultUnit();
+  num.placeholder = sel.value;
+  sel.addEventListener("change", () => {
+    num.placeholder = sel.value;
+    try { localStorage.setItem(UNIT_KEY, sel.value); } catch (e) { /* sem storage */ }
+  });
   const rm = document.createElement("button");
   rm.type = "button";
   rm.className = "rm";
   rm.textContent = "✕";
   rm.title = "remover";
   rm.addEventListener("click", () => { row.remove(); refreshRefSelect(); onComponentsChanged(); });
-  row.append(label, num, rm);
+  row.append(label, num, sel, rm);
   $("comp-list").append(row);
   if (focus) num.focus();
   refreshRefSelect();
@@ -1353,8 +1383,9 @@ function collectConditions() {
   const comps = [];
   document.querySelectorAll("#comp-list .row").forEach((row) => {
     const v = row.querySelector("input[type=number]").value;
+    // total sempre em mol/L (compatível com arquivos antigos); value + unit = o que foi digitado
     comps.push({ code: row.dataset.code, name: row.dataset.code === OH ? "Hidroxila (OH⁻)" : (names[row.dataset.code] || row.dataset.code),
-      total: v === "" ? null : parseFloat(v) });
+      total: rowTotal(row), value: v === "" ? null : parseFloat(v), unit: rowUnit(row) });
   });
   const val = (id) => $(id).value;
   const chk = (id) => $(id).checked;
@@ -1412,7 +1443,8 @@ async function applyConditions(data) {
   $("comp-list").textContent = "";
   (data.components || []).forEach((c) => {
     if (c.code !== OH && !(c.code in names)) { warn.push(`componente ${c.name} (${c.code}) não existe na base atual`); return; }
-    addRow(c.code, c.total ?? "", false);
+    if (c.unit in UNITS && c.value !== undefined) addRow(c.code, c.value ?? "", false, c.unit);
+    else addRow(c.code, c.total ?? "", false, "mol/L");
   });
   // atividade
   const a = data.activity || {};
