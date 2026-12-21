@@ -362,6 +362,7 @@ def api_speciate(req: SpeciateRequest):
         except (ValueError, RuntimeError):
             r0 = None
     return {
+        "charge_balance": _charge_balance(sp, totals, r),
         "saturation": _saturation(sp, r, r0),
         "ph": r.ph,
         "free": r.free,
@@ -383,6 +384,33 @@ def api_speciate(req: SpeciateRequest):
         "solid_mode": req.solid_mode,
         "temperature": tinfo,
     }
+
+
+def _charge_balance(sp, totals: dict, r) -> dict:
+    """Balanço de carga (Método XXI, cap. II e VII).
+
+    electrolyte_deficit ("falta de eletrólitos") = −Σ_j z_j T_j com os totais analíticos informados:
+        carga que falta (contraíons não informados) para a solução preparada ser eletricamente neutra.
+    qxcx = −Σ_i q_i [i] com as espécies dissolvidas no equilíbrio (componentes livres + espécies;
+        sólidos são neutros): termo q_x C_x do íon ausente no balanço de carga.
+    Como q_i = Σ_j ν_ij z_j, Σ_i q_i [i] = Σ_j z_j T_j(solução): sem pH fixo os dois valores coincidem;
+    com pH fixo, qxcx − falta = −T_H⁺(implícito), o ácido (ou base) forte acrescentado para manter o pH.
+    Componente sem carga definida na planilha conta como 0 (listado em 'no_charge')."""
+    charges = component_charges()
+    no_charge = sorted({j for j in totals if j != SOLVENT and charges.get(j) is None}
+                       | {j for s in sp for j, _ in s.nu if j != SOLVENT and charges.get(j) is None})
+    z = lambda j: float(charges.get(j) or 0)
+    deficit = -sum(z(j) * t for j, t in totals.items() if j != SOLVENT)
+    zsp = {s.code: sum(nu * z(j) for j, nu in s.nu if j != SOLVENT) for s in sp}
+    q = sum(z(j) * c for j, c in r.free.items() if j != SOLVENT)
+    q += sum(zsp.get(code, 0.0) * c for code, c in r.species.items())
+    # escala para separar zero de resíduo de arredondamento (termos de sinais opostos)
+    scale = sum(abs(z(j) * c) for j, c in r.free.items() if j != SOLVENT) + \
+        sum(abs(zsp.get(code, 0.0) * c) for code, c in r.species.items())
+    qxcx = -q if abs(q) > 1e-10 * scale else 0.0
+    scale_t = sum(abs(z(j) * t) for j, t in totals.items() if j != SOLVENT)
+    deficit = deficit if abs(deficit) > 1e-12 * scale_t else 0.0
+    return {"electrolyte_deficit": deficit, "qxcx": qxcx, "no_charge": no_charge}
 
 
 def _components_all() -> list[dict]:

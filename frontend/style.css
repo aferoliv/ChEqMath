@@ -99,6 +99,8 @@ main.page { display: block; padding: 16px; }
 #analytic, #solids, #combos { overflow-x: auto; }   /* tela estreita: rola em vez de cortar colunas */
 .res-left { display: flex; flex-direction: column; gap: 12px; }
 .summary { font-size: 1.15rem; font-weight: 600; color: #0f172a; }
+.summary .charge-line { margin-top: 4px; font-size: .95rem; font-weight: 500; color: #334155; }
+.summary .charge-line .hint { font-size: .85rem; }
 #combos table { width: auto; }
 #combos th, #combos td { text-align: center; padding: 4px 10px; border: 1px solid #e2e8f0; }
 #combos th.row-h { text-align: left; }

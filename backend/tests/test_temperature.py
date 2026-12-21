@@ -78,3 +78,19 @@ def test_calcite_analytic():
     assert how == "expressão analítica"
     # log_beta = −log Ks: Ks diminui com T ⇒ log_beta aumenta
     assert d10 < 0 < d50
+
+
+def test_charge_balance_qxcx():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    # Ag⁺ 0,1 + SCN⁻ 0,3 (sem contraíons): falta +0,2 mol/L de carga positiva; qxcx = +0,2
+    r = c.post("/api/speciate", json={"totals": {"0004": 0.1, "0138": 0.3}}).json()
+    cb = r["charge_balance"]
+    assert cb["electrolyte_deficit"] == pytest.approx(0.2)
+    assert cb["qxcx"] == pytest.approx(0.2, rel=1e-9)
+    # pH fixo: qxcx − falta = −T_H⁺ implícito (ácido forte acrescentado)
+    r = c.post("/api/speciate", json={"totals": {"0003": 0.1}, "fixed_ph": 4.0}).json()
+    cb = r["charge_balance"]
+    assert cb["electrolyte_deficit"] == pytest.approx(0.1)          # acetato⁻ 0,1
+    assert cb["qxcx"] - cb["electrolyte_deficit"] == pytest.approx(-r["implied_totals"]["0002"], rel=1e-6)

@@ -185,6 +185,24 @@ function calcOpts() {
   return { ...activityOpts(), exclude: [...excluded], solid_mode: solidMode(), temperature: temperature() };
 }
 
+// Balanço de carga (Método XXI): falta de eletrólitos = −Σ z_j T_j (totais informados);
+// q_x c_x = −Σ q_i [i] (espécies dissolvidas no equilíbrio). q_x c_x > 0: falta cátion; < 0: falta ânion.
+function renderChargeBalance(r) {
+  const cb = r.charge_balance;
+  if (!cb) return;
+  const sgn = (x) => (x > 0 ? "+" : "") + fmt(x);
+  const kind = (x) => (x > 0 ? "falta cátion" : x < 0 ? "falta ânion" : "solução neutra");
+  const line = document.createElement("div");
+  line.className = "charge-line";
+  line.innerHTML = `falta de eletrólitos = ${sgn(cb.electrolyte_deficit)} mol/L   ·   ` +
+    `q<sub>x</sub>c<sub>x</sub> = ${sgn(cb.qxcx)} mol/L <span class="hint">(${kind(cb.qxcx)})</span>`;
+  line.title = "Falta de eletrólitos: −Σ z·T dos totais analíticos informados (carga dos contraíons não informados). " +
+    "q_x c_x: −Σ q_i [i] das espécies dissolvidas no equilíbrio (balanço de carga com o íon ausente x). " +
+    "Sem pH fixo os dois coincidem; com pH fixo a diferença é o ácido/base forte acrescentado para manter o pH." +
+    ((cb.no_charge || []).length ? ` Componentes sem carga na base (contados como 0): ${cb.no_charge.join(", ")}.` : "");
+  $("summary").append(line);
+}
+
 // Avisos devolvidos pela API (ex.: espécies sem ΔrH° fora de 25 °C)
 function tempNote(r) {
   const t = r?.temperature;
@@ -990,6 +1008,7 @@ async function runPoint() {
       (tempNote(r) ? `   ·   ${tempNote(r)}` : "");
     $("summary").title = "";
   }
+  renderChargeBalance(r);
   const h = document.createElement("p");
   h.className = "hint";
   h.textContent = (lbl ? `${lbl} (${r.I_iterations} it. em I)` : "γ = 1 (sem correção de atividade)") +
